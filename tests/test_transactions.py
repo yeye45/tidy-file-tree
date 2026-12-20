@@ -323,6 +323,41 @@ class TransactionCase(unittest.TestCase):
         self.assertEqual(len(blocked), 1)
         self.assertTrue(parent.exists())
 
+    def test_preflight_reads_each_probe_once_and_never_reuses_stale_references(self):
+        sources = [self.put(f'item{i}.txt') for i in range(5)]
+        actions = [dict(op='rename', src=str(src), dst='new-' + src.name) for src in sources]
+        probes = [self.put('_organize/probe/' + prefix + 'one.json',
+                           json.dumps({'path': str(sources[0]), 'units': [str(sources[1])]}))
+                  for prefix in ('', 'group_', 'units_', 'dup_')]
+        reads = []
+        read_text = Path.read_text
+
+        def counted(file, *args, **kwargs):
+            if file in probes:
+                reads.append(file)
+            return read_text(file, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', counted):
+            prepared, blocked = executor.preflight(self.root, actions, review=True, report=True)
+        self.assertEqual((len(prepared), blocked), (5, []))
+        self.assertEqual([a['preview']['probeCount'] for a in prepared], [4, 4, 0, 0, 0])
+        self.assertCountEqual(reads, probes)
+        probes[0].write_text(json.dumps({'action': 'skip', 'path': str(sources[0])}), encoding='utf8')
+        prepared, blocked = executor.preflight(self.root, actions, review=True)
+        self.assertEqual((len(prepared), len(blocked)), (4, 1))
+        probes[2].write_text('{', encoding='utf8')
+        prepared, blocked = executor.preflight(self.root, actions, review=True)
+        self.assertEqual((prepared, len(blocked)), ([], 5))
+
+    def test_reference_count_respects_directory_boundaries(self):
+        index = executor.ReferenceIndex()
+        base = self.root / 'album'
+        index.add('a', {'path': str(base), 'units': [str(base / 'one')]})
+        index.add('b', {'path': str(base / 'nested' / 'two')})
+        index.add('c', {'path': str(self.root / 'album-copy' / 'three')})
+        self.assertEqual(index.affected(executor.key(base)), 2)
+        self.assertEqual(index.affected(executor.key(base / 'nested')), 1)
+
     def test_malformed_probe_fails_before_file_move(self):
         source=self.put('before.txt')
         self.put('_organize/probe/bad.json','{')

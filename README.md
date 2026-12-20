@@ -20,6 +20,14 @@ TidyFileTree 是面向下载目录、软件合集和媒体库的开源整理工�
 
 ## 快速开始
 
+### 在宿主 Agent 中使用 Skill
+
+让宿主加载本仓库的 [SKILL.md](SKILL.md)，保留同目录的 `FLOW.md` 和 `references/`。源码可以直接运行 `python tidy_file_tree.py`。已安装 wheel 时，用 `tidy-file-tree skill-path` 找到完整的 Skill 目录，再按宿主的方式加载。安装命令行工具不会自动启用宿主或创建子代理。
+
+第一轮由宿主并行调查各个目录，识别不可拆的最小单元。第二轮从全局判断哪些单元相关、放在哪里。Python 提供证据、范围核对、预演、执行和撤销。
+
+### 单独使用命令行工具
+
 需要 Python 3.9 或更新版本。Windows PowerShell 用户也可使用 `scripts/` 封装。从旧版升级时，请先卸载原来用 pip 安装的软件包。
 
 ```bash
@@ -42,9 +50,11 @@ tidy-file-tree ui (Join-Path $demo.FullName "root") --open
 ## 整理流程
 
 1. **查看目录。** 运行 `tidy-file-tree scan "D:\ToSort" --tree`，在浏览器查看只读交互式目录树（支持自由缩放、拖动、宽分支折叠、按需逐级下钻展开）、目录类型与剧集草稿。
-2. **确定范围、清点与追踪进度。** 用 `tidy-file-tree setup ask <目录>` 查看目标（整理归类 vs 清理腾空间）、分类偏好及保护路径的问题，再用 `tidy-file-tree setup apply <目录> answers.json` 保存答案。让 AI 代理按 [SKILL.md](SKILL.md) 记录探针、单元清点与归组结果；过程中可随时运行 `tidy-file-tree progress <目录>` 查看 S0–S6 实时进度看板与下一步建议，并用 `tidy-file-tree coverage <目录>` 查漏。
-3. **选去向并查看预演。** 运行 `tidy-file-tree decisions <目录>` 和 `tidy-file-tree ui <目录> --no-open`。从实时进度页点「打开连线工作台」，在左侧选择要整理的项目，在右侧点选目标文件夹，再点「查看预演」。未选去向的项目留在原位。
+2. **确定范围、清点与追踪进度。** 用 `tidy-file-tree setup ask <目录>` 查看目标（整理归类 vs 清理腾空间）、分类偏好及保护路径的问题，再用 `tidy-file-tree setup apply <目录> answers.json` 保存答案。让宿主代理按 [SKILL.md](SKILL.md) 先识别最小整理单元，再判断去向。运行 `tidy-file-tree progress <目录>` 查看两轮进度与下一步建议。「目录浏览」可查每个目录的单元数和涉及的分组，「技术详情」可查 S0–S6 阶段记录。用 `tidy-file-tree coverage <目录>` 查漏。
+3. **选去向并查看预演。** 运行 `tidy-file-tree decisions <目录>` 和 `tidy-file-tree ui <目录> --no-open`。从实时进度页点「整理方案」，展开卡片核对来源和依据。可以逐项连线，也可以点「全部采用到草稿」。用「按去向查看」核对目标，用「整理前后」比较草稿涉及的路径，最后点「查看预演」。未安排的项目留在原位。
 4. **核对并确认。** 预演页会列出每项操作的来源、预计落点和拦截原因。核对通过后，在当前整理对话中确认执行这份预演。
+
+「全部采用到草稿」作用于整个方案，包括筛选结果之外的组和已核实的原位保留建议。只要组内有一项已手动安排，就会跳过整组。待核实、意见冲突、需要你选择和仅供复核的项目也不会批量采用。一次撤销可还原整批草稿。草稿不会移动文件，重名时请以正式预演显示的落点为准。
 
 独立操作时，也可以用 `tidy-file-tree ui <目录> --open` 打开离线工作台，下载动作表，再用下面的命令生成预演和核对清单。
 
@@ -78,7 +88,7 @@ tidy-file-tree undo --journal "D:\ToSort\_organize\journal.tsv" --last --dry-run
 | 功能 | 用途 |
 | --- | --- |
 | 交互式目录判断树 | 自由缩放、拖动与逐级下钻展开，用目录和文件名线索识别候选类型与剧集草稿 |
-| 实时分阶段进度看板 | `progress` 实时展示 S0–S6 阶段进度、覆盖率、受保护跳过计数与下一步提示 |
+| 实时分阶段进度看板 | `progress` 展示两轮判断进度、覆盖率、待选项与执行记录，技术详情保留 S0–S6 |
 | AI 协作与连线工作台 | 导出问题、导入回答，可视化拍板分组与单目录决策，透明展示受保护跳过项 |
 | 预演、执行与记录 | 预览路径变化与拦截项，使用同一份 JSON 清单核对后执行 |
 | 历史文件管理器与回滚 | 像资源管理器一样浏览整理前的旧目录，追踪多跳/父目录迁移现位置；`--serve` 支持一键在资源管理器定位，并可随时撤销或中断恢复 |
@@ -94,7 +104,30 @@ tidy-file-tree undo --journal "D:\ToSort\_organize\journal.tsv" --last --dry-run
 
 ### AI 复核、保护标记与系统盘模式
 
-`tidy-file-tree decisions <目录> --need-ai` 导出待判断组，使用 `--answers` 回填。浏览器扫描树也可导出带冲突和命名样例的 AI 问题，再把回答导入对应节点。保护标记可通过 `tidy-file-tree markers <目录> --action add ...` 或 `scripts/markers.ps1` 写入 `_organize/markers.tsv`，包括 `NO_TOUCH`、`WORKSPACE`、`FOREIGN` 和 `SECRET`。整理系统盘根目录（如 `C:\`）时需显式传入 `--allow-system-drive`，运行状态会安全隔离写入 `%LOCALAPPDATA%` 而非污染系统盘根目录。
+`tidy-file-tree decisions <目录> --round-two` 导出全部去向任务，用 `--answers` 回填。新任务加 `--fresh`，`--need-ai` 仅筛疑难项。浏览器扫描树也可导出带冲突和命名样例的 AI 问题，再把回答导入对应节点。扫描树的回答只更新草稿。保护标记可通过 `tidy-file-tree markers <目录> --action add ...` 或 `scripts/markers.ps1` 写入 `_organize/markers.tsv`，包括 `NO_TOUCH`、`WORKSPACE`、`FOREIGN` 和 `SECRET`。整理系统盘根目录（如 `C:\`）时需显式传入 `--allow-system-drive`，运行状态会安全隔离写入 `%LOCALAPPDATA%` 而非污染系统盘根目录。
+
+将他人的目录标成 `FOREIGN` 后，扫描和整理会跳过整棵子树。目录树按需展开时默认每页加载 200 个子目录，每层最多检查 50,000 个条目。看到截断提示时，可直接选取更小的子目录重新扫描。
+
+回答时用 `mode` 区分保留（`keep`）、移动到已有目录（`move` 和 `target`）、建议新建分类（`new` 和 `newName`）和暂缓（`uncertain`）。仅填写类别和标签不会产生移动或新建建议。
+
+复核问题的 `sampleScope` 对应 `nameSummary` 中的文件名摘要。导出内容可能含私人文件名，分享前请检查。重新运行时，工具会检查 `observationId` 和当前目标的有效性，再决定是否沿用已保存的回答。
+
+每次生成决策或工作台时，文件计数、内容采样和名称摘要可以在内存中共享完整的目录列表。下次运行会重新读取目录。若规则已圈定候选范围，新增无关目录通常不会让已确认的保留或候选内移动建议失效。没有匹配候选、目标在候选范围外或建议新建目录时，仍需核对完整的候选列表。
+
+### 抽样检查分类建议
+
+从同一份 S4 快照抽样并评分。先运行第一行，人工填写样本，再运行第二行。
+
+```powershell
+tidy-file-tree verify sample "D:\ToSort\_organize\decisions.json" --count 100 --seed 0 --out sample.json
+tidy-file-tree verify score "D:\ToSort\_organize\decisions.json" sample.json
+```
+
+将每组的 `expectedMode` 填为 `keep`、`move`、`new` 或 `uncertain`。移动或新建时还需在 `expectedTarget` 填写相对整理根目录的目标路径，耗时可填入 `reviewSeconds`。`sampleAccuracy` 和 `wrongMoveRate` 只统计有明确标注和可用建议的抽样组，不能据此推算整个目录的准确率。
+
+### 分批执行与中断
+
+给 `apply` 加上 `--json` 可读取执行摘要。批间主动停止时 `stopped` 返回 0，输入流结束时 `eof` 返回非零。自动化流程请同时检查 `status`、`remaining` 和 `blocked`。若执行中断，先查看 `progress` 和操作历史，再为剩余动作重新预演。实际执行的批次计数保存在状态目录的 `apply-state.json` 中。
 
 ### 预演清单与 HTML 预览
 

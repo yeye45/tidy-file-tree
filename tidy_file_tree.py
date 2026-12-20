@@ -65,14 +65,14 @@ def cmd_scan(args):
                             args.lang, open_browser=not args.no_open)
     sig = _load("signals", "signals.py")
     targets = args.paths or [os.getcwd()]
-    results = [sig.analyze(p, totals=args.size) for p in targets if os.path.isdir(p)]
+    results = [sig.analyze(p, totals=args.size) for p in targets]
     if args.json:
         import json
         print(json.dumps(results, ensure_ascii=False, indent=2))
     else:
         for r in results:
             print(sig.fmt(r))
-    return 0
+    return int(any(not r.get("complete", True) for r in results))
 
 
 def cmd_coverage(args):
@@ -120,8 +120,9 @@ def cmd_apply(args):
         argv += ["--receipt", args.receipt]
     if args.preview_html:
         argv += ["--preview-html", args.preview_html, "--lang", args.lang]
-    if args.batch_size:
-        argv += ["--batch-size", str(args.batch_size)]
+    if args.json:
+        argv.append("--json")
+    argv += ["--batch-size", str(args.batch_size)]
     if args.allow_cross_drive:
         argv.append("--allow-cross-drive")
     if args.allow_system_drive:
@@ -216,6 +217,10 @@ def cmd_ui(args):
 def cmd_decisions(args):
     dec = _load("decisions", "decisions.py")
     argv = ["--root", args.root]
+    if args.round_two:
+        argv.append("--round-two")
+    if args.fresh:
+        argv.append("--fresh")
     if args.need_ai:
         argv.append("--need-ai")
     if args.answers:
@@ -244,6 +249,18 @@ def cmd_verify(args):
         if not args.root or not args.out:
             sys.exit("record 需要 --root 和 --out")
         argv = ["record", args.root, args.out]
+    elif args.action in ("sample", "score"):
+        if not args.path:
+            sys.exit("verify sample/score 需要 decisions.json")
+        argv = [args.action, args.path]
+        if args.action == "sample":
+            argv.extend(["--count", str(args.count), "--seed", str(args.seed)])
+            if args.out:
+                argv.extend(["--out", args.out])
+        elif args.sample_file:
+            argv.append(args.sample_file)
+        else:
+            sys.exit("verify score 需要标注过的样本文件")
     else:  # coverage
         if not args.root:
             sys.exit("coverage 需要 --root")
@@ -290,12 +307,31 @@ def cmd_setup(args):
             argv.append("--allow-system-drive")
     else:
         argv.append(args.root)
+        if args.action == "ask" and getattr(args, "adult_content_found", False):
+            argv.append("--adult-content-found")
     old = sys.argv
     sys.argv = ["setup"] + argv
     try:
         return su.main(argv)
     finally:
         sys.argv = old
+
+
+def cmd_skill_path(args):
+    """Locate the Skill in a checkout, a target install or an installed wheel."""
+    from importlib.metadata import distribution, PackageNotFoundError
+    candidates = [HERE, HERE / "share" / "tidy-file-tree"]
+    try:
+        dist = distribution("tidy-file-tree")
+        candidates.extend(Path(dist.locate_file(item)).parent for item in dist.files or ()
+                          if item.as_posix().endswith("share/tidy-file-tree/SKILL.md"))
+    except PackageNotFoundError:
+        pass
+    for folder in candidates:
+        if (folder / "SKILL.md").is_file() and (folder / "references" / "probe-task.md").is_file():
+            print(folder.resolve())
+            return 0
+    sys.exit("无法定位 TidyFileTree Skill，请使用完整源码或重新安装 wheel")
 
 
 def main(argv=None):
@@ -329,6 +365,9 @@ def main(argv=None):
         "显式允许整理系统盘根目录（如 C:\\），状态写入用户目录而非 C:\\_organize",
         "Explicitly allow organizing the system drive root (state is stored in user app data)",
     )
+
+    s = command("skill-path", "显示宿主可加载的 Skill 目录", "Locate the bundled Skill directory")
+    s.set_defaults(func=cmd_skill_path)
 
     s = command("scan", "观察目录的信号（只读）", "Inspect directory structure (read-only)")
     s.add_argument("paths", nargs="*")
@@ -371,6 +410,7 @@ def main(argv=None):
                                               "Save --dry-run results as an offline preview page"))
     s.add_argument("--lang", choices=languages, default=argparse.SUPPRESS, help=language_help)
     s.add_argument("--batch-size", type=int, default=50)
+    s.add_argument("--json", action="store_true", help=text("输出 JSON 执行摘要", "Output a JSON execution summary"))
     s.add_argument("--allow-cross-drive", action="store_true")
     s.add_argument("--destination-root", action="append", default=[],
                    help=text("显式授权的外部目标根目录，可重复指定",
@@ -435,6 +475,9 @@ def main(argv=None):
     s.add_argument("root")
     s.add_argument("answers_pos", nargs="?", help=text("apply 时的答案文件", "Answer file for setup apply"))
     s.add_argument("--allow-system-drive", action="store_true", help=sys_drive_help)
+    s.add_argument("--adult-content-found", action="store_true",
+                   help=text("仅当扫描确认成人内容后，用于 ask 的补充问题",
+                             "For setup ask after a scan confirms adult content"))
     s.set_defaults(func=cmd_setup)
 
     s = command("decisions", "算建议 / 生成 AI 问题 / 回填答案",
@@ -442,6 +485,8 @@ def main(argv=None):
     s.add_argument("root")
     s.add_argument("--probe")
     s.add_argument("--out")
+    s.add_argument("--round-two", action="store_true", help=text("导出全局去向任务", "Export all placement tasks"))
+    s.add_argument("--fresh", action="store_true", help=text("不复用已存去向", "Ignore previous placements"))
     s.add_argument("--need-ai", action="store_true",
                    help=text("只输出需要 AI 判断的问题清单", "Output only questions that need AI review"))
     s.add_argument("--answers", help=text("AI 判断结果 JSON，回填", "Import AI answers from JSON"))
@@ -449,10 +494,13 @@ def main(argv=None):
     s.set_defaults(func=cmd_decisions)
 
     s = command("verify", "回归验证", "Run classification checks")
-    s.add_argument("action", choices=("run", "record", "coverage"))
-    s.add_argument("path", nargs="?", help=text("run 时的用例路径", "Test case file for verify run"))
+    s.add_argument("action", choices=("run", "record", "coverage", "sample", "score"))
+    s.add_argument("path", nargs="?", help=text("回归用例或 decisions.json", "Test cases or decisions.json"))
+    s.add_argument("sample_file", nargs="?", help=text("score 时的标注样本", "Labeled sample for score"))
+    s.add_argument("--count", type=int, default=100, help=text("抽样数量", "Sample size"))
+    s.add_argument("--seed", type=int, default=0, help=text("抽样随机种子", "Sampling seed"))
     s.add_argument("--root", help=text("record/coverage 的盘根", "Root directory for record or coverage"))
-    s.add_argument("--out", help=text("record 的输出文件", "Output file for verify record"))
+    s.add_argument("--out", help=text("record 或 sample 的输出文件", "Output file for record or sample"))
     s.add_argument("--verbose", action="store_true")
     s.set_defaults(func=cmd_verify)
 

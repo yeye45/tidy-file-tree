@@ -6,7 +6,8 @@ The manifest contains exact paths, object identity and planned reference edits.
 Interrupted operations block further work until `recover` reconciles them.
 """
 import argparse
-from contextlib import contextmanager
+from bisect import bisect_left
+from contextlib import contextmanager, nullcontext, redirect_stdout
 import csv
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -21,7 +22,9 @@ import sys
 import tempfile
 import uuid
 
+import apply_state
 import cross_volume
+from unit_index import StageRecords, UnitIndex, member_path
 import rules
 from safety import (BENIGN_SYSTEM_DESCENDANTS, SafetyError, MARKER_FIELDS, NESTED_DENY,
                     PROTECTED_NAMES, SAVE_AREAS, active_game_save, assert_no_links, block_kind, compile_nested_protection, encode_tsv,
@@ -37,7 +40,7 @@ TRACKED_PLANS = ('plan.tsv', WORKBENCH_PLAN)
 PLAN_REVIEW_FORMAT = 'tidy-file-tree-plan-review-v1'
 PATH_KEYS = {'path', 'src', 'dst', 'target', 'merge_target', 'before', 'after',
              'enter_children', 'loose_files_as_units', 'empty', 'units',
-             'solo_units', 'paths', 'shell_inner'}
+             'solo_units', 'uncertain', 'unit', 'paths', 'members', 'shell_inner'}
 
 
 def now():
@@ -315,7 +318,7 @@ class Journal:
         return any(os.path.lexists(path) for path in paths) or (
             include_skips and os.path.lexists(state / 'probe'))
 
-    def protection(self, policy=None, *, inherit_cache_cleanup=False, include_skips=False, probe=None):
+    def protection(self, policy=None, *, inherit_cache_cleanup=False, include_skips=False, probe=None, references=None):
         protection = self._local_protection(policy)
         all_markers = list(protection.markers)
         ancestors = list(protection_scopes(self.root, include_skips=include_skips))
@@ -331,7 +334,14 @@ class Journal:
         if include_skips:
             for scope in [*reversed(ancestors), self]:
                 location = probe if scope is self and probe is not None else scope.state_dir / 'probe'
-                skipped = list(skipped_probes(scope.root, location, all_markers))
+                # Narrowing the root must not bypass the parent inventory.
+                index = references if scope is self or references is None else ReferenceIndex()
+                skipped = list(skipped_probes(scope.root, location, all_markers, references=index))
+                if index is not references:
+                    index.boundaries(scope.root)
+                    references.atomic.update(index.atomic)
+                    references.locked.update(index.locked)
+                    references.invalid |= index.invalid
                 all_markers.extend(skipped)
                 protection.markers.extend(marker for marker in skipped
                                           if within(marker['path'], self.root) or within(self.root, marker['path']))
@@ -548,24 +558,122 @@ def protection_scopes(path, *, include_skips=False):
             yield scope
 
 
-def skipped_probes(root, probe, markers):
-    """Use explicit S1 skips as run exclusions without modifying permanent markers."""
+class ReferenceIndex:
+    """One preflight only. Execution always rebuilds edits from fresh bytes."""
+
+    def __init__(self):
+        self.invalid = False
+        self.by_path = {}
+        self.ordered = None
+        self.stages = StageRecords()
+        self.probes, self.inventories, self.groups = {}, {}, {}
+        self.atomic = set()
+        self.locked = set()
+
+    def register(self, file, obj, root):
+        self.add(file, obj)
+        if file.name.startswith('dup_') or not isinstance(obj, dict):
+            return
+        node = obj.get('path')
+        if not isinstance(node, str) or not node:
+            return
+        node = normal(os.path.join(root, node))
+        if not within(node, root, inclusive=False):
+            return
+        dest = (self.inventories if file.name.startswith('units_') else
+                self.groups if file.name.startswith('group_') else self.probes)
+        self.stages.add(dest, node, obj)
+
+    def boundaries(self, root):
+        # Reuse the bytes already read for reference updates. Movement checks
+        # must include hidden members too, even though the board omits them.
+        try:
+            index = UnitIndex(root, self.probes, self.inventories, self.groups)
+            self.atomic.update(index.by_path)
+            self.locked.update(index.locked)
+            self.locked.update(self.stages.conflicts)
+            self.locked.update(index.errors)
+            for node, record in index.groups.items():
+                for group in record['groups']:
+                    if not group.get('keep_together'):
+                        continue
+                    items = group.get('units')
+                    if not isinstance(items, list) or not items:
+                        self.locked.add(key(node))
+                        continue
+                    members = {key(os.path.join(node, member_path(item))) for item in items}
+                    self.atomic.update(members)
+                    if len(members) > 1:
+                        self.locked.update(members)
+        except (OSError, ValueError, TypeError):
+            self.invalid = True
+
+    def check_unit(self, source):
+        if self.invalid:
+            raise SafetyError('阶段产物无法安全读取，已停止此动作')
+        ident = key(source)
+        parents = {str(p) for p in Path(ident).parents}
+        if self.atomic.intersection(parents):
+            raise SafetyError('不能拆分已确认的完整单元')
+        if ident in self.locked or self.locked.intersection(parents) or any(
+                path.startswith(ident + os.sep) for path in self.locked):
+            raise SafetyError('单元有多个绑定成员、边界未确认或存在冲突，已保留原位')
+
+    def add(self, probe, obj, field=None):
+        if isinstance(obj, dict):
+            for name, value in obj.items():
+                self.add(probe, value, name)
+        elif isinstance(obj, list):
+            for value in obj:
+                self.add(probe, value, field)
+        elif field in PATH_KEYS and isinstance(obj, str) and os.path.isabs(obj):
+            self.by_path.setdefault(key(obj), set()).add(probe)
+
+    def affected(self, source_key):
+        """Count distinct probes referencing the object or a descendant."""
+        if self.ordered is None:
+            self.ordered = sorted(self.by_path)
+        hits = set(self.by_path.get(source_key, ()))
+        prefix = source_key + os.sep
+        pos = bisect_left(self.ordered, prefix)
+        while pos < len(self.ordered) and self.ordered[pos].startswith(prefix):
+            hits.update(self.by_path[self.ordered[pos]])
+            pos += 1
+        return len(hits)
+
+
+def skipped_probes(root, probe, markers, *, references=None):
+    """Read S1 exclusions and optionally validate the batch's references in the same pass."""
     probe = Path(probe)
     if block_kind(root, markers) or block_kind(probe, markers):
+        if references is not None:
+            references.invalid = True
         return
     assert_no_links(probe)
-    for file in probe.glob('*.json'):
-        if file.name.startswith(('units_', 'group_', 'dup_')) or block_kind(file, markers):
+    if not probe.exists():
+        return
+    # glob can silently ignore directory I/O errors. Preflight must not.
+    files = (p for p in probe.iterdir() if p.match('*.json'))
+    for file in files:
+        auxiliary = file.name.startswith(('units_', 'group_', 'dup_'))
+        if auxiliary and references is None:
             continue
         try:
-            if is_reparse(file):
+            if block_kind(file, markers) or is_reparse(file):
+                if references is not None:
+                    references.invalid = True
                 continue
             record = json.loads(file.read_text(encoding='utf-8-sig'))
-            path = record.get('path') if isinstance(record, dict) and record.get('action') == 'skip' else None
-            if isinstance(path, str) and os.path.isabs(path) and within(path, root):
-                yield {'path': normal(path), 'kind': 'NO_TOUCH'}
-        except (OSError, ValueError):
-            continue
+            if not auxiliary and isinstance(record, dict) and record.get('action') == 'skip':
+                path = record.get('path')
+                if isinstance(path, str) and os.path.isabs(path) and within(path, root):
+                    yield {'path': normal(path), 'kind': 'NO_TOUCH'}
+            if references is not None:
+                references.register(file, record, root)
+                json.dumps(record, ensure_ascii=False).encode('utf-8')
+        except (OSError, ValueError, RecursionError):
+            if references is not None:
+                references.invalid = True
 
 
 def check_artifact_path(path):
@@ -721,6 +829,35 @@ def guard(path, root, protection, descendants=False, allow_root=False, allow_con
     return path
 
 
+def scan_entry(item, root, protection):
+    """Shared shallow read policy. Return (is_directory, exclusion reason).
+
+    A protected parent may be traversable to reach a configured exception.
+    This function never authorizes a move or a recursive operation.
+    """
+    if item.name.casefold() == '_organize':
+        return False, 'internal'
+    marker = block_kind(item.path, protection.markers)
+    if marker in ('SECRET', 'FOREIGN'):
+        return False, marker
+    is_dir = item.is_dir(follow_symlinks=False)
+    if marker:
+        return is_dir, marker
+    if is_reparse(item.path) or is_system_attr(item.path):
+        return is_dir, 'protected'
+    if is_dir:
+        try:
+            guard(item.path, root, protection, allow_container=True)
+        except SafetyError:
+            return True, 'protected'
+    elif (not item.is_file(follow_symlinks=False) or is_system_protected_file(item.path)
+          or any(part.casefold() in protection.extra_names for part in Path(item.path).parts)
+          or not nested_verdict(item.path, allow_cache_cleanup=protection.allow_cache_cleanup,
+                                nested_rules=protection.nested_rules)[0]):
+        return False, 'protected'
+    return is_dir, None
+
+
 def reference_edits(root, old, new):
     """Prepare all edits before mutation; update only schema path fields."""
     edits = []
@@ -748,10 +885,13 @@ def reference_edits(root, old, new):
     if probes.exists():
         for path in sorted(probes.glob('*.json')):
             assert_no_links(path)
-            data = json.loads(path.read_text(encoding='utf-8-sig'))
+            before = path.read_bytes()
+            data = json.loads(before.decode('utf-8-sig'))
             updated = rewrite(data)
             if updated != data:
-                edits.append(make_edit(path, (json.dumps(updated,ensure_ascii=False,indent=2)+'\n').encode('utf-8')))
+                after = json.dumps(updated, ensure_ascii=False, indent=2) + '\n'
+                edits.append({'path': str(path), 'before_hash': digest(before),
+                              'after_hash': digest(after.encode('utf-8')), 'after': after})
     # Placement/action TSVs are historical approved inputs, not silently rewritten.
     return edits
 
@@ -1087,7 +1227,7 @@ def execute_transaction(journal, run, op, effect, before, after, reason, inverse
     sync_reference_mirror(journal,edits)
     tx['state'] = 'done'
     journal.save_manifest(tx)
-    journal.append(run,op,before,after,json.dumps(tx_meta(tx),ensure_ascii=False),'done')
+    tx['completed_seq'] = journal.append(run,op,before,after,json.dumps(tx_meta(tx),ensure_ascii=False),'done')
     return tx
 
 
@@ -1200,7 +1340,9 @@ def plan(args):
     if not probe.is_dir():
         raise SafetyError('探针结果目录不存在')
     policy = rules.load_root_policy(root)
-    protection = journal.protection(policy, include_skips=True, probe=probe)
+    references = ReferenceIndex()
+    protection = journal.protection(policy, include_skips=True, probe=probe, references=references)
+    references.boundaries(root)
     guard(root, root, protection, allow_root=True)
     if args.policy:
         assert_no_links(args.policy)
@@ -1228,10 +1370,11 @@ def plan(args):
         if not isinstance(path, str) or not path:
             continue
         op = data.get('action')
-        if op in ('keep', 'ask', 'skip', 'unclear', 'uncertain'):
+        if op in ('whole', 'keep', 'ask', 'skip', 'unclear', 'uncertain'):
             continue
         try:
             path = guard(path,root,protection,descendants=True)
+            references.check_unit(path)
         except (OSError, ValueError):
             blocked += 1
             continue
@@ -1332,9 +1475,7 @@ def read_actions(args):
             actions.append(dict(op='rename',src=row['path'],dst=row['target'],reason=reason))
         elif row['verdict'] == 'merge':
             guard(row['path'],args.root,protection,descendants=True)
-            source = Path(row['path'])
-            children = sorted(source.iterdir()) if source.is_dir() else [source]
-            actions.extend(dict(op='move',src=str(p),dst=row['target'],reason=reason) for p in children)
+            actions.append(dict(op='move',src=row['path'],dst=row['target'],reason=reason))
     return actions
 
 
@@ -1350,7 +1491,11 @@ def rename_target(source, name, root, protection):
 
 def preflight(root, actions, journal=None, external_roots=(), review=False, report=False):
     journal = journal or Journal(root)
-    protection = journal.protection(include_skips=True)
+    actions = list(actions)
+    references = ReferenceIndex() if any(a['op'] in ('move', 'rename') for a in actions) else None
+    protection = journal.protection(include_skips=True, references=references)
+    if references:
+        references.boundaries(root)
     prepared, blocked, reserved = [], [], set()
     sources, source_parents, moved_targets, destination_parents = set(), set(), set(), set()
     checked_external = set()
@@ -1377,6 +1522,7 @@ def preflight(root, actions, journal=None, external_roots=(), review=False, repo
                 src = guard(src,root,protection,descendants=True)
                 if not os.path.lexists(src):
                     raise SafetyError('源不存在')
+                references.check_unit(src)
                 source_key = key(src)
                 parents = {os.path.normcase(str(p)) for p in Path(source_key).parents}
                 if (source_key in sources or source_key in source_parents or
@@ -1435,7 +1581,8 @@ def preflight(root, actions, journal=None, external_roots=(), review=False, repo
             if src != '-':
                 if cross_volume.different_volume(src, parent) != bool(cross):
                     raise SafetyError('跨卷移动必须显式授权其他卷上的目标根')
-                reference_edits(root,src,target)  # validate JSON before any operation
+                if report:
+                    action_plan['preview']['probeCount'] = references.affected(source_key)
                 sources.add(source_key)
                 source_parents.update(parents)
                 moved_targets.add(target_key)
@@ -1558,6 +1705,28 @@ def verify_receipt(path, actual):
     return digest(content)
 
 
+def _last_journal_seq(journal):
+    if not journal.path.is_file():
+        return 0
+    rows = read_journal(journal.path)
+    return rows[-1]['seq'] if rows else 0
+
+
+def _prompt_continue(json_mode):
+    if json_mode:
+        sys.stderr.write('继续下一批? (y/N) ')
+        sys.stderr.flush()
+        line = sys.stdin.readline()
+        if line == '':
+            return 'eof'
+        return 'continue' if line.strip().lower() == 'y' else 'stopped'
+    try:
+        answer = input('继续下一批? (y/N) ')
+    except EOFError:
+        return 'eof'
+    return 'continue' if answer.strip().lower() == 'y' else 'stopped'
+
+
 def apply(args):
     root = normal(args.root)
     if not os.path.isdir(root):
@@ -1585,6 +1754,21 @@ def apply(args):
             raise SafetyError('授权的跨卷目标根不能重复或重叠')
         external_roots.append(cross_authority(root, external))
     run = run_id()
+    json_mode = bool(getattr(args, 'json', False))
+    source_kind = 'rename' if args.rename else 'actions' if args.actions else 'plan'
+
+    def emit_json(payload):
+        args.summary_emitted = True
+        print(json.dumps({
+            'planned': payload['planned'],
+            'completed': payload['completed'],
+            'remaining': payload['remaining'],
+            'blocked': payload['blocked'],
+            'status': payload['status'],
+            'stop_reason': payload.get('stop_reason'),
+            'dry_run': bool(args.dry_run),
+            'run_id': payload.get('run_id'),
+        }, ensure_ascii=False))
 
     def execute():
         actions = read_actions(args) if review_path is not None else untracked_actions
@@ -1595,87 +1779,194 @@ def apply(args):
             raise SafetyError('存在未完成操作；请先运行 recover')
         prepared, blocked = preflight(root, actions, journal, external_roots, review=receipt is not None,
                                       report=bool(preview_html))
-        for message in blocked:
-            print('拦截 '+message)
+        if not json_mode:
+            for message in blocked:
+                print('拦截 '+message)
         if preview_html:
             from history import write_preview
-            write_preview(journal, Path(preview_html), prepared, blocked, external_roots, receipt is not None, args.lang)
+            with redirect_stdout(sys.stderr) if json_mode else nullcontext():
+                write_preview(journal, Path(preview_html), prepared, blocked, external_roots, receipt is not None, args.lang)
             if review_record is not None:
                 page_path = check_artifact_path(preview_html)
                 review_record.update(preview=str(page_path), preview_sha256=digest(page_path.read_bytes()))
-            print(f'已写图形预演：{preview_html}')
+            if not json_mode:
+                print(f'已写图形预演：{preview_html}')
+        receipt_hash = None
         if receipt is not None:
             if blocked:
                 if review_path is not None:
                     write_plan_review(review_path, {**review_record, 'phase': 'blocked', 'count': len(blocked)})
+                if json_mode:
+                    emit_json({
+                        'planned': len(prepared), 'completed': 0, 'remaining': len(prepared),
+                        'blocked': len(blocked), 'status': 'blocked', 'stop_reason': 'blocked',
+                        'run_id': None,
+                    })
                 raise SafetyError('整份清单已停止，请处理拦截项后重新预演')
             state = receipt_state(root, actions, prepared, external_roots)
             if args.dry_run:
                 receipt_hash = write_receipt(receipt, state, journal)
-                print(f'已写预演清单：{receipt}')
+                if not json_mode:
+                    print(f'已写预演清单：{receipt}')
             else:
                 try:
-                    receipt_hash = verify_receipt(receipt, state)
+                    with redirect_stdout(sys.stderr) if json_mode else nullcontext():
+                        receipt_hash = verify_receipt(receipt, state)
                 except SafetyError:
                     if review_path is not None:
                         write_plan_review(review_path, {**review_record, 'phase': 'draft', 'count': len(actions)})
                     raise
                 journal.ensure_ready()
-            if review_path is not None:
+            if review_path is not None and args.dry_run:
                 review_record.update({
                     'count': len(prepared),
                     'receipt': str(receipt),
                     'receipt_sha256': receipt_hash,
-                    'phase': 'previewed' if args.dry_run else 'executing',
-                    'run': None if args.dry_run else run,
+                    'phase': 'previewed',
+                    'run': None,
                 })
                 write_plan_review(review_path, review_record)
         if args.dry_run:
+            if json_mode:
+                emit_json({
+                    'planned': len(prepared),
+                    'completed': 0,
+                    'remaining': len(prepared),
+                    'blocked': len(blocked),
+                    'status': 'blocked' if blocked else ('no_changes' if not prepared else 'dry_run'),
+                    'stop_reason': 'blocked' if blocked else None,
+                    'run_id': None,
+                })
+                return 1 if blocked else 0
             for action in prepared:
                 print(f"[dry] {action['op']}: {action['src']} -> {action['dst']}")
             note = '；只写预演清单' if receipt is not None else '；未修改文件'
             print(f'预演完成：将执行 {len(prepared)} 项，拦截 {len(blocked)} 项{note}')
             return 1 if blocked else 0
+        root_identity = directory_identity(root)
+        planned_count = len(prepared)
+        started_at = now()
+        seq_before = _last_journal_seq(journal)
+        seq_last = seq_before
         done = 0
+        stop_reason = None
+        def execution_record(status, reason=None):
+            return apply_state.build_record(
+                root_id=root_identity, run_id=run, source_kind=source_kind,
+                tracked_plan=review_path is not None, status=status, stop_reason=reason,
+                planned=planned_count, completed=done, blocked=len(blocked),
+                batch_size=args.batch_size, started_at=started_at,
+                finished_at=None if status == 'running' else now(),
+                journal_seq_before=seq_before, journal_seq_last=seq_last,
+            )
+
+        if planned_count:
+            apply_state.write_state(journal.state_dir, execution_record('running'), write_artifact)
+        if review_path is not None:
+            review_record.update({
+                'count': planned_count,
+                'receipt': str(receipt),
+                'receipt_sha256': receipt_hash,
+                'phase': 'executing',
+                'run': run,
+            })
+            write_plan_review(review_path, review_record)
         created = {}
-        for index,action in enumerate(prepared):
-            if index and index % args.batch_size == 0:
-                try:
-                    answer = input('继续下一批? (y/N) ')
-                except EOFError:
-                    answer = 'n'
-                if answer.lower() != 'y':
-                    break
-            op,src,target = action['op'],action['src'],action['dst']
-            review = action.get('review')
-            source = review['source'] if review is not None else None
-            if review is not None:
-                if os.path.lexists(target):
-                    raise SafetyError('预演中的落点已被占用，请重新预演')
-                if source is not None and reviewed_source(src) != source:
-                    raise SafetyError('源在预演后发生变化，请重新预演')
-            cross = action.get('cross')
-            parent = Path(target).parent
-            parent_id = None
-            if cross:
+        try:
+            for index, action in enumerate(prepared):
+                if index and index % args.batch_size == 0:
+                    decision = _prompt_continue(json_mode)
+                    if decision == 'eof':
+                        stop_reason = 'eof'
+                        break
+                    if decision != 'continue':
+                        stop_reason = 'user_stop'
+                        break
+                op, src, target = action['op'], action['src'], action['dst']
+                review = action.get('review')
+                source = review['source'] if review is not None else None
                 if review is not None:
-                    parent_id = review['parent_id']
+                    if os.path.lexists(target):
+                        raise SafetyError('预演中的落点已被占用，请重新预演')
+                    if source is not None and reviewed_source(src) != source:
+                        raise SafetyError('源在预演后发生变化，请重新预演')
+                cross = action.get('cross')
+                parent = Path(target).parent
+                parent_id = None
+                if cross:
+                    if review is not None:
+                        parent_id = review['parent_id']
+                else:
+                    parent_id = ensure_parents(journal, run, parent, action['reason'], review, created)
+                effect = 'cross-move' if cross else 'mkdir' if op == 'mkdir' else 'move'
+                tx = transaction(journal, run, op, effect, src, target, action['reason'], cross=cross,
+                                 expected_source=source['identity'] if source else None, expected_parent=parent_id)
+                if review is not None and op == 'mkdir':
+                    created[key(target)] = tx['identity']
+                done += 1
+                seq_last = tx['completed_seq']
+                if done < planned_count:
+                    apply_state.write_state(journal.state_dir, execution_record('running'), write_artifact)
+                if not json_mode:
+                    print(f'{op}: {src} -> {target}')
+        except (Exception, KeyboardInterrupt):
+            interrupted_record = execution_record('interrupted', 'interrupted')
+            try:
+                apply_state.write_state(journal.state_dir, interrupted_record, write_artifact)
+            except (OSError, ValueError):
+                pass
+            if review_path is not None and review_record is not None and done < planned_count:
+                try:
+                    review_record.update(phase='partial', done=done)
+                    write_plan_review(review_path, review_record)
+                except (OSError, ValueError):
+                    pass
+            if json_mode:
+                emit_json(interrupted_record)
             else:
-                parent_id = ensure_parents(journal, run, parent, action['reason'], review, created)
-            effect = 'cross-move' if cross else 'mkdir' if op == 'mkdir' else 'move'
-            tx = transaction(journal, run, op, effect, src, target, action['reason'], cross=cross,
-                             expected_source=source['identity'] if source else None, expected_parent=parent_id)
-            if review is not None and op == 'mkdir':
-                created[key(target)] = tx['identity']
-            done += 1
-            print(f'{op}: {src} -> {target}')
+                print(f'执行中断（未完成）：已完成 {done}/{planned_count} | 剩余 {planned_count - done} | run_id={run}',
+                      file=sys.stderr)
+            raise
+        if stop_reason == 'eof':
+            final_status = 'eof'
+        elif stop_reason == 'user_stop':
+            final_status = 'stopped'
+        elif planned_count == 0:
+            final_status = 'blocked' if blocked else 'no_changes'
+            if blocked:
+                stop_reason = 'blocked'
+        elif blocked:
+            final_status = 'partial'
+            stop_reason = 'blocked'
+        else:
+            final_status = 'completed'
+        final_record = execution_record(final_status, stop_reason)
+        # An empty invocation must not erase evidence of a previously interrupted batch.
+        if planned_count or blocked:
+            apply_state.write_state(journal.state_dir, final_record, write_artifact)
         if review_path is not None:
             phase = 'no_changes' if not prepared else 'executed' if done == len(prepared) else 'partial'
             review_record.update(phase=phase, done=done)
             write_plan_review(review_path, review_record)
-        print(f'完成：成功 {done} | 拦截 {len(blocked)} | run_id={run}')
-        print('日志: '+str(journal.path))
-        return 1 if blocked else 0
+        remaining = planned_count - done
+        if json_mode:
+            emit_json(final_record)
+        elif final_status == 'eof':
+            print(f'输入结束（EOF），执行未完成：已完成 {done}/{planned_count} | 剩余 {remaining} | 拦截 {len(blocked)} | run_id={run}')
+            print('提示：批间确认未收到用户输入，已停止后续批次；请先核对历史并对剩余动作重新预演。')
+            print('日志: '+str(journal.path))
+        elif final_status == 'stopped':
+            print(f'已按请求停止（未完成）：已完成 {done}/{planned_count} | 剩余 {remaining} | 拦截 {len(blocked)} | run_id={run}')
+            print('提示：仅执行了部分动作；如需继续，请先核对历史并对剩余动作重新预演。')
+            print('日志: '+str(journal.path))
+        elif final_status in ('partial', 'blocked'):
+            print(f'未完全完成：成功 {done}/{planned_count} | 剩余 {remaining} | 拦截 {len(blocked)} | run_id={run}')
+            print('提示：有动作被拦截，请核对拦截原因。')
+            print('日志: '+str(journal.path))
+        else:
+            print(f'完成：成功 {done} | 拦截 {len(blocked)} | run_id={run}')
+            print('日志: '+str(journal.path))
+        return 1 if blocked or final_status == 'eof' else 0
 
     if args.dry_run:
         if review_path is not None:
@@ -1975,6 +2266,7 @@ def main(argv=None):
     p.add_argument('--preview-html')
     p.add_argument('--lang', choices=('zh-CN', 'en'), default='zh-CN')
     p.add_argument('--batch-size',type=int,default=50)
+    p.add_argument('--json',action='store_true')
     p.add_argument('--allow-cross-drive',action='store_true')
     p.add_argument('--destination-root',action='append',default=[])
     p.add_argument('--allow-system-drive',action='store_true')
@@ -2022,6 +2314,9 @@ def main(argv=None):
         return {'apply':apply,'undo':undo,'plan':plan,'recover':recover,
                 'journal':journal_command,'markers':marker_command}[args.command](args)
     except (OSError,ValueError) as exc:
+        if getattr(args, 'json', False) and not getattr(args, 'summary_emitted', False):
+            print(json.dumps({'status': 'error', 'planned': None, 'completed': None,
+                              'remaining': None, 'blocked': None, 'dry_run': args.dry_run}))
         # OS exception strings may include a SECRET pathname. Keep CLI diagnostics
         # generic; recovery manifests contain paths only for authorized operations.
         print('停止: '+(str(exc) if isinstance(exc,SafetyError) else type(exc).__name__+'；请检查日志并运行 recover'),file=sys.stderr)

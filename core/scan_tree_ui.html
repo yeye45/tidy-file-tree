@@ -86,9 +86,13 @@ header.topbar h1{font-size:18px;letter-spacing:-.01em}
 .type{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;font-size:11.5px;color:var(--muted)}
 .type strong{font-weight:580;color:var(--muted)}
 .draft-tag{color:var(--blue);font-size:11px;font-weight:600}
-.branch-more-li{display:block!important}
-.branch-more-btn{width:var(--node-width);padding:5px 10px;border-radius:8px;border:1px dashed var(--line);background:var(--tint);color:var(--blue);font-size:12px;font-weight:600;text-align:center}
-.branch-more-btn:hover{border-color:var(--blue);background:var(--selected)}
+.branch-more-li:not([hidden]),.branch-load-more-li:not([hidden]){display:block!important}
+.branch-more-btn,.branch-load-more-btn{width:var(--node-width);padding:5px 10px;border-radius:8px;border:1px dashed var(--line);background:var(--tint);color:var(--blue);font-size:12px;font-weight:600;text-align:center}
+.branch-more-btn:hover,.branch-load-more-btn:hover:not(:disabled){border-color:var(--blue);background:var(--selected)}
+.branch-load-more-btn{border-style:solid;border-color:var(--blue);background:var(--selected)}
+.branch-load-more-btn.is-error{border-color:var(--amber);background:var(--amber-bg);color:var(--amber)}
+.branch-load-more-btn.is-truncated{border-style:dashed;border-color:var(--line);background:var(--tint);color:var(--muted);opacity:1}
+.collapse-btn.has-error{border-color:var(--amber);background:var(--amber-bg);color:var(--amber);font-weight:700}
 .inspector{background:var(--surface);overflow:auto;min-height:0;display:flex;flex-direction:column}
 .details{padding:14px 16px;display:grid;gap:10px}
 .details h2{font-size:16px;overflow-wrap:anywhere}
@@ -215,20 +219,32 @@ const labels = {
   paused:['已停止扫描','Scan stopped'],
   summary:['{stage} · 共 {nodes} 个目录 · 初始深度 {depth}（点 + 可逐级深入，不统计体积）','{stage} · {nodes} folders · initial depth {depth} (click + to drill deeper)'],
   drillDown:['继续向下一级扫描 (+{count})','Scan one level deeper (+{count})'],
+  drillDownUnknown:['继续向下一级扫描','Scan one level deeper'],
+  loadMore:['继续加载下一批子目录 (+{count})','Load next batch of subfolders (+{count})'],
+  loadMoreUnknown:['继续加载下一批子目录','Load next batch of subfolders'],
   drilling:['正在扫描下一级…','Scanning next level…'],
+  retry:['重试','Retry'],
+  retryLoad:['加载失败，点击重试','Load failed · Retry'],
   drillError:['无法展开该目录：{error}','Could not expand folder: {error}'],
+  paginationStalled:['分页游标未前进，请重试或重新扫描。','Pagination cursor did not advance; retry or scan again.'],
+  invalidResponse:['返回格式异常','Unexpected response format'],
+  loadedCount:['已加载子目录','Loaded subfolders'],
+  loadedCountValue:['{loaded} 个（剩余 {remaining} 个）','{loaded} ({remaining} remaining)'],
+  loadedCountUnknown:['{loaded} 个（尚有更多）','{loaded} (more available)'],
+  loadedCountTruncated:['{loaded} 个（已达上限截断）','{loaded} (truncated at limit)'],
   filterAll:['全部 {n}','All {n}'], filterReview:['待复核 {n}','Needs review {n}'], filterJudged:['已判断 {n}','Assessed {n}'],
   filterSkipped:['受保护 {n}','Protected {n}'], filterDrafts:['有草稿 {n}','Drafts {n}'],
   searchHint:['搜索目录名…','Search folders…'], expandAll:['全部展开','Expand all'], collapseDeep:['收起深层','Collapse deep'], zoomFit:['适应','Fit'],
   canvasHint:['滚轮自由缩放 · 左键拖拽任意平移 · 双击空白居中适应','Scroll to zoom · Drag anywhere to pan · Double-click to fit'],
   showAllRows:['显示全部 {count} 行','Show all {count} rows'],
-  moreChildren:['展开其余 {count} 个子目录','Show {count} more subfolders'],
+  moreChildren:['展开其余 {count} 个已加载子目录','Show {count} more loaded subfolders'],
+  dirCap:['已达单目录枚举上限，后续子目录未展开。','Per-folder enumeration limit reached; remaining subfolders were not listed.'],
   collapseNode:['收起子目录','Collapse children'], expandNode:['展开子目录','Expand children'],
   queued:['待检查','Queued'], scanning:['扫描中','Scanning'], judged:['已判断','Assessed'], review:['待复核','Needs review'],
   skipped:['受保护跳过','Protected · skipped'], unreadable:['无法读取','Unreadable'],
   type:['类型','Type'], candidate:['候选类型','Candidate type'], unknown:['未判定','Undetermined'],
   container:['容器目录','Folder container'], empty:['空目录','Empty folder'], runtime:['软件运行环境','Software runtime'],
-  game:['游戏运行目录','Game runtime'], vm:['虚拟机目录','Virtual machine files'],
+  game:['Unity 程序结构','Unity application layout'], vm:['虚拟磁盘文件','Virtual disk files'],
   images:['图片目录','Images'], videos:['视频目录','Videos'], series:['剧集目录','Episode collection'],
   audio:['音频目录','Audio'], archives:['压缩包目录','Archives'], documents:['文档目录','Documents'],
   basis:['判断依据','Evidence'], unity:['检测到可执行文件与同名 _Data 目录成套出现。','An executable and its matching _Data folder are present.'],
@@ -288,8 +304,12 @@ const collapsed = new Set();
 const branchLimits = new Map();
 const userToggled = new Set();
 const expandingNodes = new Set();
+const expandControllers = new Map();
 const BRANCH_LIMIT = 8;
-let maxNodeId = 0;
+const EXPAND_PAGE_LIMIT = 200;
+let scanEpoch = 0;
+let nextExpandId = 0;
+let pendingRestore = null;
 const ANSWER_FORMAT = 'tidy-file-tree-scan-review-answers-v1';
 const recommendations = ['group_together','keep_separate','needs_more_evidence'];
 const confidenceLevels = ['high','medium','low'];
@@ -309,18 +329,34 @@ let matchCursor = 0;
 const expandedDraftTables = new Set();
 
 const separator = path => /^(?:[A-Za-z]:\\|\\\\)/.test(path) ? '\\' : '/';
+const isWinRoot = () => separator(nodes.get(0)?.path || '') === '\\';
+const nameKey = name => isWinRoot() ? String(name ?? '').toLocaleLowerCase() : String(name ?? '');
 function relativePath(path, fallback = path) {
-  const root = nodes.get(0).path;
+  const root = nodes.get(0)?.path;
+  if (!root) return fallback;
   const boundary = root.replace(/[\\/]$/, '')+separator(root);
   const compare = separator(root) === '\\' ? value => value.toLowerCase() : value => value;
   if (compare(path) === compare(root)) return '.';
   return compare(path).startsWith(compare(boundary)) ? path.slice(boundary.length) : fallback;
 }
+function nodeRelKey(node) {
+  if (!node) return null;
+  if (node.id === 0) return '.';
+  const rel = relativePath(node.path).replace(/\\/g, '/');
+  return isWinRoot() ? rel.toLocaleLowerCase() : rel;
+}
+function exactUnloaded(node) {
+  return typeof node?.unloaded === 'number' && node.unloaded > 0 ? node.unloaded : null;
+}
 function descendantCount(id) {
-  const node = nodes.get(id);
-  if (!node) return 0;
   let total = 0;
-  for (const childId of node.childIds) total += 1 + descendantCount(childId);
+  const stack = [...(nodes.get(id)?.childIds || [])];
+  while (stack.length) {
+    const cid = stack.pop();
+    total++;
+    const child = nodes.get(cid);
+    if (child && child.childIds.length) stack.push(...child.childIds);
+  }
   return total;
 }
 function isVisibleInTree(node) {
@@ -334,19 +370,60 @@ function refreshCollapseControl(node) {
   const hasKids = node.childIds.length > 0;
   const canDrill = Boolean(node.hasMore);
   const busy = expandingNodes.has(node.id);
-  node.collapseBtn.hidden = !hasKids && !canDrill;
   const isCollapsed = collapsed.has(node.id);
+  const unloaded = exactUnloaded(node);
+  const hasErr = Boolean(node.drillError);
+  node.collapseBtn.hidden = !hasKids && !canDrill;
   node.children.hidden = !hasKids || isCollapsed;
-  node.collapseBtn.classList.toggle('can-drill', canDrill && !hasKids);
-  node.collapseBtn.disabled = busy;
-  node.collapseBtn.textContent = busy ? '…' : (isCollapsed || (!hasKids && canDrill) ? '+' : '−');
-  node.collapseBtn.setAttribute('aria-label', t(isCollapsed || (!hasKids && canDrill) ? 'expandNode' : 'collapseNode'));
+  const drillAction = !hasKids && canDrill;
+  node.collapseBtn.classList.toggle('can-drill', drillAction);
+  node.collapseBtn.classList.toggle('has-error', drillAction && hasErr);
+  node.collapseBtn.disabled = drillAction && busy;
+  node.collapseBtn.textContent = drillAction
+    ? (busy ? '…' : (hasErr ? '!' : '+'))
+    : (isCollapsed ? '+' : '−');
+  node.collapseBtn.title = drillAction && hasErr ? t('drillError', {error: node.drillError}) : '';
+  node.collapseBtn.setAttribute('aria-label', drillAction && hasErr
+    ? t('retryLoad')
+    : t(isCollapsed || drillAction ? 'expandNode' : 'collapseNode'));
   node.collapseBtn.setAttribute('aria-expanded', String(hasKids && !isCollapsed));
   const showCount = (hasKids && isCollapsed) || (canDrill && (!hasKids || isCollapsed));
   node.countBadge.hidden = !showCount;
   if (showCount) {
-    const count = (hasKids ? descendantCount(node.id) : 0) + (canDrill ? (node.unloaded || 1) : 0);
-    node.countBadge.textContent = '+' + count;
+    if (hasKids && isCollapsed) {
+      const desc = descendantCount(node.id);
+      if (canDrill) {
+        node.countBadge.textContent = unloaded !== null ? '+' + (desc + unloaded) : '+' + desc + '+';
+      } else {
+        node.countBadge.textContent = '+' + desc;
+      }
+    } else {
+      node.countBadge.textContent = unloaded !== null ? '+' + unloaded : '+…';
+    }
+  }
+  if (node.loadMoreBtn) {
+    if (canDrill) {
+      node.loadMoreBtn.disabled = busy;
+      node.loadMoreBtn.classList.toggle('is-error', hasErr);
+      node.loadMoreBtn.classList.remove('is-truncated');
+      node.loadMoreBtn.textContent = busy
+        ? t('drilling')
+        : hasErr
+          ? t('retryLoad')
+          : (unloaded !== null ? t('loadMore', {count: unloaded}) : t('loadMoreUnknown'));
+      node.loadMoreBtn.title = hasErr ? t('drillError', {error: node.drillError}) : '';
+    } else if (node.scanLimited) {
+      node.loadMoreBtn.disabled = true;
+      node.loadMoreBtn.classList.remove('is-error');
+      node.loadMoreBtn.classList.add('is-truncated');
+      node.loadMoreBtn.textContent = t('dirCap');
+      node.loadMoreBtn.title = t('dirCap');
+    } else {
+      node.loadMoreBtn.disabled = false;
+      node.loadMoreBtn.classList.remove('is-error', 'is-truncated');
+      node.loadMoreBtn.textContent = '';
+      node.loadMoreBtn.title = '';
+    }
   }
 }
 function kindIcon(kind, status) {
@@ -358,7 +435,7 @@ function kindIcon(kind, status) {
   if (kind === 'empty') return '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.5 2"><path d="M1.8 4.2A1.2 1.2 0 0 1 3 3h3l1.3 1.5H13a1.2 1.2 0 0 1 1.2 1.2v6.1A1.2 1.2 0 0 1 13 13H3a1.2 1.2 0 0 1-1.2-1.2z"/></svg>';
   return '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.8 4.2A1.2 1.2 0 0 1 3 3h3l1.3 1.5H13a1.2 1.2 0 0 1 1.2 1.2v6.1A1.2 1.2 0 0 1 13 13H3a1.2 1.2 0 0 1-1.2-1.2z"/></svg>';
 }
-function addNode(data) {
+function addNode(data, opts = {}) {
   const item = document.createElement('li');
   const children = document.createElement('ul');
   children.hidden = true;
@@ -386,23 +463,33 @@ function addNode(data) {
   moreBtn.className = 'branch-more-btn';
   moreBtn.dataset.moreBranch = data.id;
   moreLi.append(moreBtn);
-  children.append(moreLi);
+  const loadMoreLi = document.createElement('li');
+  loadMoreLi.className = 'branch-load-more-li';
+  loadMoreLi.hidden = true;
+  const loadMoreBtn = document.createElement('button');
+  loadMoreBtn.type = 'button';
+  loadMoreBtn.className = 'branch-load-more-btn';
+  loadMoreBtn.dataset.loadMore = data.id;
+  loadMoreLi.append(loadMoreBtn);
+  children.append(moreLi, loadMoreLi);
   item.append(wrap, children);
   const parent = nodes.get(data.parent);
-  if (parent) {
+  const node = {...data,item,children,moreLi,moreBtn,loadMoreLi,loadMoreBtn,button,wrap,collapseBtn,countBadge,childIds:[],
+    level:parent ? parent.level+1 : 0,
+    path:parent ? parent.path.replace(/[\\/]$/, '')+separator(parent.path)+data.name : data.path};
+  if (!parent) {
+    $('tree').append(item);
+    $('root').textContent = data.path;
+    $('root').title = data.path;
+  } else {
     parent.childIds.push(data.id);
     parent.children.insertBefore(item, parent.moreLi);
     if (parent.level >= 1 && parent.childIds.length > BRANCH_LIMIT && !userToggled.has(parent.id)) {
       collapsed.add(parent.id);
     }
-    refreshCollapseControl(parent);
-  } else {
-    $('tree').append(item);
-    $('root').textContent = data.path;
-    $('root').title = data.path;
+    if (!opts.deferParentRefresh) refreshCollapseControl(parent);
   }
-  return {...data,item,children,moreLi,moreBtn,button,wrap,collapseBtn,countBadge,childIds:[],level:parent ? parent.level+1 : 0,
-    path:parent ? parent.path.replace(/[\\/]$/, '')+separator(parent.path)+data.name : data.path};
+  return node;
 }
 function refreshNodeCard(node) {
   node.button.setAttribute('aria-pressed',String(selected === node.id));
@@ -419,45 +506,160 @@ function refreshNodeCard(node) {
   }
   refreshCollapseControl(node);
 }
-function update(data) {
-  if (typeof data.id === 'number' && data.id > maxNodeId) maxNodeId = data.id;
-  const node = nodes.get(data.id) ?? addNode(data);
+function update(data, opts = {}) {
+  const existingNode = nodes.get(data.id);
+  const isNew = !existingNode;
+  const node = existingNode ?? addNode(data, opts);
   Object.assign(node,data);
   nodes.set(node.id,node);
-  if (selected === null) selected = node.id;
+  if (isNew && pendingRestore) {
+    const rk = nodeRelKey(node);
+    if (rk !== null) {
+      if (pendingRestore.collapsedRels.has(rk)) {
+        collapsed.add(node.id);
+        userToggled.add(node.id);
+      } else if (pendingRestore.expandedRels.has(rk)) {
+        collapsed.delete(node.id);
+        userToggled.add(node.id);
+      }
+      if (pendingRestore.branchLimitRels.has(rk)) {
+        branchLimits.set(node.id, pendingRestore.branchLimitRels.get(rk));
+      }
+      if (pendingRestore.selectedRel === rk) {
+        if (selected !== null && selected !== node.id) {
+          nodes.get(selected)?.button.setAttribute('aria-pressed', 'false');
+        }
+        selected = node.id;
+      }
+    }
+  }
+  if (selected === null && (!pendingRestore || pendingRestore.selectedRel === null || pendingRestore.selectedRel === nodeRelKey(node))) {
+    selected = node.id;
+  }
   refreshNodeCard(node);
+}
+function finalizePendingRestore() {
+  if (!pendingRestore) return;
+  const targetRel = pendingRestore.selectedRel;
+  if (targetRel !== null) {
+    const curNode = nodes.get(selected);
+    if (!curNode || nodeRelKey(curNode) !== targetRel) {
+      const byRel = new Map();
+      for (const n of nodes.values()) {
+        const rk = nodeRelKey(n);
+        if (rk !== null && !byRel.has(rk)) byRel.set(rk, n.id);
+      }
+      const parts = targetRel === '.' ? [] : targetRel.split('/').filter(Boolean);
+      let fallbackId = null;
+      while (parts.length && fallbackId === null) {
+        const candidate = parts.join('/');
+        if (byRel.has(candidate)) fallbackId = byRel.get(candidate);
+        else parts.pop();
+      }
+      if (fallbackId === null && nodes.has(0)) fallbackId = 0;
+      if (fallbackId !== null) {
+        if (selected !== null && selected !== fallbackId) {
+          nodes.get(selected)?.button.setAttribute('aria-pressed', 'false');
+        }
+        selected = fallbackId;
+        nodes.get(selected)?.button.setAttribute('aria-pressed', 'true');
+      }
+    }
+  }
+  if (pendingRestore.expandedTableRels.size) {
+    const byRel = new Map();
+    for (const n of nodes.values()) {
+      const rk = nodeRelKey(n);
+      if (rk !== null && !byRel.has(rk)) byRel.set(rk, n.id);
+    }
+    for (const entry of pendingRestore.expandedTableRels) {
+      const id = byRel.get(entry.rel);
+      if (id !== undefined) expandedDraftTables.add(`${id}:${entry.idx}`);
+    }
+  }
+  pendingRestore = null;
 }
 async function drillDownNode(id) {
   const node = nodes.get(id);
   if (!node || !node.hasMore || expandingNodes.has(id)) return;
+  const epoch = scanEpoch;
+  const controller = new AbortController();
   expandingNodes.add(id);
+  expandControllers.set(id, controller);
   refreshCollapseControl(node);
   renderDetails();
   try {
     const rel = id === 0 ? '' : relativePath(node.path).replace(/\\/g, '/');
-    const res = await fetch('expand?path=' + encodeURIComponent(rel), {cache: 'no-store'});
-    const payload = await res.json();
-    if (!res.ok || payload.error) {
-      node.drillError = payload.error || ('HTTP ' + res.status);
+    const params = new URLSearchParams({path: rel, limit: String(EXPAND_PAGE_LIMIT)});
+    if (node.nextCursor !== null && node.nextCursor !== undefined && node.nextCursor !== '') {
+      params.set('after', node.nextCursor);
+    } else if (typeof node.nextOffset === 'number' && node.nextOffset > 0) {
+      params.set('offset', String(node.nextOffset));
+    } else if (node.childIds.length > 0 && node.nextCursor === undefined && node.nextOffset === undefined) {
+      params.set('offset', String(node.childIds.length));
+    }
+    const prevCursor = node.nextCursor ?? null;
+    const prevOffset = typeof node.nextOffset === 'number' ? node.nextOffset : null;
+    const prevCount = node.childIds.length;
+    const res = await fetch('expand?' + params.toString(), {cache: 'no-store', signal: controller.signal});
+    if (epoch !== scanEpoch || nodes.get(id) !== node) return;
+    let payload = null;
+    try {
+      payload = await res.json();
+    } catch (_) {
+      payload = null;
+    }
+    if (epoch !== scanEpoch || nodes.get(id) !== node) return;
+    if (!res.ok || !payload || typeof payload !== 'object' || payload.error || !Array.isArray(payload.children)) {
+      node.drillError = payload?.error || (res.ok ? t('invalidResponse') : ('HTTP ' + res.status));
     } else {
-      delete node.drillError;
-      const existing = new Set(node.childIds.map(cid => nodes.get(cid)?.name.toLocaleLowerCase()));
-      for (const child of (payload.children || [])) {
-        if (existing.has(String(child.name || '').toLocaleLowerCase())) continue;
-        const cid = ++maxNodeId;
-        update({...child, id: cid, parent: id});
+      const existing = new Set(node.childIds.map(cid => nameKey(nodes.get(cid)?.name)));
+      let added = 0;
+      for (const child of payload.children) {
+        const key = nameKey(child?.name);
+        if (!key || existing.has(key)) continue;
+        existing.add(key);
+        const cid = --nextExpandId;
+        update({...child, id: cid, parent: id}, {deferParentRefresh: true});
+        added++;
       }
-      node.hasMore = false;
-      node.unloaded = 0;
-      collapsed.delete(id);
-      userToggled.add(id);
+      const nextHasMore = Boolean(payload.hasMore);
+      const nextCursor = nextHasMore ? (payload.nextCursor ?? null) : null;
+      const nextOffset = nextHasMore && typeof payload.nextOffset === 'number' ? payload.nextOffset : null;
+      if (nextHasMore && added === 0 && nextCursor === prevCursor && nextOffset === prevOffset) {
+        node.drillError = t('paginationStalled');
+      } else {
+        delete node.drillError;
+        node.hasMore = nextHasMore;
+        node.scanLimited = Boolean(payload.scanLimited);
+        if (node.scanLimited) node.limited = true;
+        node.unloaded = nextHasMore ? (typeof payload.remaining === 'number' ? payload.remaining : null) : 0;
+        node.nextCursor = nextCursor;
+        node.nextOffset = nextOffset;
+      }
+      if (added > 0) {
+        if (prevCount > 0 && branchLimits.has(id) && branchLimits.get(id) >= prevCount) {
+          branchLimits.set(id, branchLimits.get(id) + added);
+        }
+        collapsed.delete(id);
+        userToggled.add(id);
+      } else if (!node.drillError && prevCount === 0 && !nextHasMore) {
+        collapsed.delete(id);
+        userToggled.add(id);
+      }
     }
   } catch (err) {
+    if (err?.name === 'AbortError' || epoch !== scanEpoch || nodes.get(id) !== node) return;
     node.drillError = String(err?.message || err);
   } finally {
-    expandingNodes.delete(id);
-    refreshCollapseControl(node);
-    render(true);
+    if (epoch === scanEpoch && expandControllers.get(id) === controller) {
+      expandControllers.delete(id);
+      expandingNodes.delete(id);
+      if (nodes.get(id) === node) {
+        refreshCollapseControl(node);
+        render(true);
+      }
+    }
   }
 }
 function applyTreeFilters() {
@@ -498,9 +700,15 @@ function applyTreeFilters() {
     node.button.classList.toggle('dimmed', activeFilter && !matched);
     node.button.classList.toggle('matched', activeFilter && matched);
   }
-  // Per-branch child cap when unfiltered so huge folders (e.g. 25+ subfolders) stay compact
+  // Per-branch child cap when unfiltered so huge folders stay compact; keep server load-more visible
   for (const node of nodes.values()) {
-    if (!node.childIds.length) { node.moreLi.hidden = true; continue; }
+    if (!node.childIds.length) {
+      node.moreLi.hidden = true;
+      node.loadMoreLi.hidden = true;
+      continue;
+    }
+    const isHiddenBranch = node.item.hidden || collapsed.has(node.id);
+    node.loadMoreLi.hidden = isHiddenBranch || !(node.hasMore || node.scanLimited);
     if (activeFilter || collapsed.has(node.id)) {
       node.moreLi.hidden = true;
       continue;
@@ -508,13 +716,16 @@ function applyTreeFilters() {
     const limit = branchLimits.get(node.id) ?? (node.level === 0 ? 18 : BRANCH_LIMIT);
     const hiddenKids = Math.max(0, node.childIds.length - limit);
     if (hiddenKids > 0) {
+      let actuallyHidden = 0;
       node.childIds.forEach((cid, idx) => {
         const child = nodes.get(cid);
-        if (child && cid !== selected && !drafts.has(cid) && !inventories.has(cid)) {
-          if (idx >= limit) child.item.hidden = true;
+        if (!child) return;
+        const keepVisible = cid === selected || drafts.has(cid) || inventories.has(cid);
+        if (idx >= limit && !keepVisible) {
+          child.item.hidden = true;
+          actuallyHidden++;
         }
       });
-      const actuallyHidden = node.childIds.filter(cid => nodes.get(cid)?.item.hidden).length;
       node.moreLi.hidden = actuallyHidden === 0;
       if (actuallyHidden > 0) node.moreBtn.textContent = '+ ' + t('moreChildren', {count: actuallyHidden});
     } else {
@@ -541,11 +752,31 @@ function renderDetails() {
   if (node.status === 'skipped') {
     facts.push([t('protection'),node.reason === 'protected' ? t('genericProtection') : node.reason]);
   }
+  const unloaded = exactUnloaded(node);
+  if (node.childIds.length > 0) {
+    const loadedVal = node.hasMore
+      ? (unloaded !== null
+          ? t('loadedCountValue', {loaded: node.childIds.length, remaining: unloaded})
+          : t('loadedCountUnknown', {loaded: node.childIds.length}))
+      : (node.scanLimited
+          ? t('loadedCountTruncated', {loaded: node.childIds.length})
+          : String(node.childIds.length));
+    facts.push([t('loadedCount'), loadedVal]);
+  }
   if (node.excluded) facts.push([t('exclusions'),node.excluded]);
-  if (node.limited) facts.push([t('limited'),t('cap')]);
+  if (node.limited && !node.scanLimited) facts.push([t('limited'),t('cap')]);
+  if (node.scanLimited) facts.push([t('limited'),t('dirCap')]);
+  const busy = expandingNodes.has(node.id);
+  const drillLabel = busy
+    ? t('drilling')
+    : node.drillError
+      ? t('retry')
+      : node.childIds.length > 0
+        ? (unloaded !== null ? t('loadMore', {count: unloaded}) : t('loadMoreUnknown'))
+        : (unloaded !== null ? t('drillDown', {count: unloaded}) : t('drillDownUnknown'));
   const drillBtn = node.hasMore
-    ? '<button type="button" class="drill-btn" data-drill-node="'+node.id+'"'+(expandingNodes.has(node.id) ? ' disabled' : '')+'>'
-      + esc(expandingNodes.has(node.id) ? t('drilling') : t('drillDown', {count: node.unloaded || node.folders || 1}))
+    ? '<button type="button" class="drill-btn" data-drill-node="'+node.id+'"'+(busy ? ' disabled' : '')+'>'
+      + esc(drillLabel)
       + '</button>'
     : '';
   const drillErr = node.drillError ? '<p class="muted" style="color:var(--amber)">'+esc(t('drillError', {error: node.drillError}))+'</p>' : '';
@@ -675,19 +906,22 @@ function drawLines() {
       edges.append(path);
     }
     for (const node of visibleNodes) {
-      if (node.moreLi.hidden || collapsed.has(node.id)) continue;
+      if (collapsed.has(node.id)) continue;
       const parent = node.button.getBoundingClientRect();
-      const pill = node.moreBtn.getBoundingClientRect();
-      const x1 = (parent.right - boundary.left) / scale;
-      const y1 = ((parent.top + parent.bottom) / 2 - boundary.top) / scale;
-      const x2 = (pill.left - boundary.left) / scale;
-      const y2 = ((pill.top + pill.bottom) / 2 - boundary.top) / scale;
-      const mid = (x1 + x2) / 2;
-      const path = document.createElementNS(svgNS, 'path');
-      path.setAttribute('d', `M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`);
-      path.setAttribute('class', 'wire-path');
-      path.setAttribute('stroke-dasharray', '4 3');
-      edges.append(path);
+      for (const actionEl of [node.moreLi.hidden ? null : node.moreBtn, node.loadMoreLi.hidden ? null : node.loadMoreBtn]) {
+        if (!actionEl) continue;
+        const pill = actionEl.getBoundingClientRect();
+        const x1 = (parent.right - boundary.left) / scale;
+        const y1 = ((parent.top + parent.bottom) / 2 - boundary.top) / scale;
+        const x2 = (pill.left - boundary.left) / scale;
+        const y2 = ((pill.top + pill.bottom) / 2 - boundary.top) / scale;
+        const mid = (x1 + x2) / 2;
+        const path = document.createElementNS(svgNS, 'path');
+        path.setAttribute('d', `M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`);
+        path.setAttribute('class', 'wire-path');
+        path.setAttribute('stroke-dasharray', '4 3');
+        edges.append(path);
+      }
     }
   }
   wiresSvg.replaceChildren(edges);
@@ -734,6 +968,41 @@ function applyChrome() {
   render();
 }
 function start() {
+  const preserveState = nodes.size > 0;
+  if (preserveState) {
+    const selectedNode = nodes.get(selected);
+    const expandedRels = new Set();
+    const collapsedRels = new Set();
+    const branchLimitRels = new Map();
+    const expandedTableRels = new Set();
+    for (const node of nodes.values()) {
+      const rk = nodeRelKey(node);
+      if (rk === null) continue;
+      if (userToggled.has(node.id)) {
+        if (collapsed.has(node.id)) collapsedRels.add(rk);
+        else expandedRels.add(rk);
+      } else if (node.level >= 1 && node.childIds.length > 0 && !collapsed.has(node.id)) {
+        expandedRels.add(rk);
+      }
+      if (branchLimits.has(node.id)) branchLimitRels.set(rk, branchLimits.get(node.id));
+    }
+    for (const key of expandedDraftTables) {
+      const split = key.indexOf(':');
+      if (split === -1) continue;
+      const owner = nodes.get(Number(key.slice(0, split)));
+      const rk = nodeRelKey(owner);
+      if (rk !== null) expandedTableRels.add({rel: rk, idx: key.slice(split + 1)});
+    }
+    pendingRestore = {
+      selectedRel: selectedNode ? nodeRelKey(selectedNode) : null,
+      expandedRels, collapsedRels, branchLimitRels, expandedTableRels,
+    };
+  }
+  scanEpoch++;
+  for (const controller of expandControllers.values()) {
+    try { controller.abort(); } catch (_) {}
+  }
+  expandControllers.clear();
   stream?.close();
   nodes.clear();
   inventories.clear();
@@ -743,15 +1012,17 @@ function start() {
   branchLimits.clear();
   userToggled.clear();
   expandingNodes.clear();
-  maxNodeId = 0;
+  nextExpandId = 0;
   expandedDraftTables.clear();
   draftSelection = undefined;
   selected = null;
   $('tree').replaceChildren();
   $('root').textContent = '';
   $('ai-message').hidden = true;
-  zoom = 1; panX = 12; panY = 12;
-  applyCanvasTransform();
+  if (!preserveState) {
+    zoom = 1; panX = 12; panY = 12;
+    applyCanvasTransform();
+  }
   overall = 'scan';
   const source = new EventSource('events');
   stream = source;
@@ -766,6 +1037,7 @@ function start() {
     }
     else {
       overall = event.event === 'stopped' ? 'stopped' : event.limited ? 'incomplete' : 'done';
+      finalizePendingRestore();
       if (event.event === 'done') finishDrafts();
       source.close();
       render(true);
@@ -776,8 +1048,9 @@ function start() {
   source.onerror = () => {
     if (stream !== source) return;
     source.close();
+    finalizePendingRestore();
     overall = 'connection';
-    render();
+    render(true);
   };
   render();
 }
@@ -1047,12 +1320,17 @@ $('details').addEventListener('click', event => {
 });
 $('tree').addEventListener('click',event => {
   if (suppressNextClick) { event.preventDefault(); event.stopPropagation(); return; }
+  const loadMore = event.target.closest('button[data-load-more]');
+  if (loadMore) {
+    drillDownNode(Number(loadMore.dataset.loadMore));
+    return;
+  }
   const more = event.target.closest('button[data-more-branch]');
   if (more) {
     const id = Number(more.dataset.moreBranch);
     const node = nodes.get(id);
     const cur = branchLimits.get(id) ?? (node?.level === 0 ? 18 : BRANCH_LIMIT);
-    branchLimits.set(id, cur + 30);
+    branchLimits.set(id, cur + 50);
     render();
     return;
   }
@@ -1060,7 +1338,7 @@ $('tree').addEventListener('click',event => {
   if (toggle) {
     const id = Number(toggle.dataset.toggle);
     const node = nodes.get(id);
-    if (node && node.hasMore && (!node.childIds.length || !collapsed.has(id))) {
+    if (node && node.hasMore && !node.childIds.length) {
       drillDownNode(id);
       return;
     }

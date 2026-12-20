@@ -103,6 +103,11 @@ jobs:
           os.chdir(work)
 
           from tidy_file_tree import main
+          assert main(['skill-path']) == 0
+          skill = target / 'share' / 'tidy-file-tree'
+          for name in ('SKILL.md', 'FLOW.md', 'references/probe-task.md', 'references/unit-inventory.md', 'references/probe-schema.md', 'references/grouping-task.md', 'references/judgment.md', 'references/relationships.md'):
+              assert (skill / name).is_file(), name
+          assert main(['decisions', 'input', '--round-two', '--fresh']) == 0
           assert main(['scan', 'input', '--json']) == 0
           assert main(['rules', 'show']) == 0
           assert main(['ui', 'input', '--out', 'board.html']) == 0

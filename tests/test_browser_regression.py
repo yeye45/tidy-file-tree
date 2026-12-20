@@ -103,6 +103,10 @@ class BrowserRegression(unittest.TestCase):
                         step = page.locator("#nextStepBanner")
                         expect(step).to_have_attribute("data-step", "start_analysis")
                         expect(step).to_contain_text("AI next step")
+                        expect(page.locator("#journey .step")).to_have_count(5)
+                        expect(page.locator("#journey")).to_contain_text("Identify units")
+                        expect(page.locator("#journey")).to_contain_text("Decide destinations")
+                        expect(page.locator("#stepper")).to_be_hidden()
                         expect(page.locator("#stepper .step")).to_have_count(7)
                         expect(page.locator("#stepper")).to_contain_text("S6")
                         org = root / "_organize"
@@ -126,6 +130,8 @@ class BrowserRegression(unittest.TestCase):
                         }), encoding="utf-8")
                         run("ui", root, "--no-open")
                         expect(step).to_have_attribute("data-step", "review_plan")
+                        expect(step).to_contain_text("Your decision")
+                        expect(page.locator("#metrics .metric").nth(2).locator(".metric-v")).to_have_text("1")
                         with page.context.expect_page() as popup:
                             page.locator("#openWorkbench").click()
                         board = popup.value
@@ -153,12 +159,107 @@ class BrowserRegression(unittest.TestCase):
                         expect(page.locator("#artSub")).to_contain_text("1 action executed")
                         self.assertEqual(page.request.get(url + snapshot["previewUrl"]).status, 404)
                         self.assertTrue((root / "Filed").is_dir())
+                        page.locator('.report-nav a[data-url="history"]').click()
+                        expect(page.locator('#title')).to_contain_text("Execution history")
+                        expect(page.locator('.report-nav a[aria-current]')).to_have_text("History")
+                        page.locator('.report-nav a[data-url="./#folders"]').click()
+                        expect(page.locator('#nodesBody')).to_contain_text("Filed")
                         run("undo", "--journal", org / "journal.tsv", "--last")
                         self.assertTrue(inbox.is_dir())
                         browser.close()
                 finally:
                     if server.poll() is None:
                         server.terminate()
+
+    def test_verified_draft_review_across_folders_and_mobile(self):
+        with tempfile.TemporaryDirectory(prefix='.tidy-file-tree-review-', dir=PROJECT) as tmp:
+            base = Path(tmp)
+            root = base / 'root'
+            probe = root / '_organize' / 'probe'
+            probe.mkdir(parents=True)
+            env = dict(os.environ, LOCALAPPDATA=str(base / 'local'), XDG_STATE_HOME=str(base / 'state'),
+                       PYTHONUTF8='1')
+            if env.get('TIDY_FILE_TREE_BROWSER_USE_INSTALLED') != '1':
+                env['PYTHONPATH'] = str(PROJECT) + os.pathsep + env.get('PYTHONPATH', '')
+
+            def run(*args):
+                proc = subprocess.run([sys.executable, '-m', 'tidy_file_tree', *map(str, args)],
+                                      cwd=base, env=env, capture_output=True, encoding='utf-8')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                return proc.stdout
+
+            def stage(prefix, node, **fields):
+                (probe / f'{prefix}_{node.name}.json').write_text(
+                    json.dumps(dict(path=str(node), **fields)), encoding='utf-8')
+
+            for name in ['Left', 'Right', 'Archive', 'Other']:
+                folder = root / name
+                folder.mkdir()
+                if name == 'Archive':
+                    stage('probe', folder, action='enter', enter_children=[])
+                elif name == 'Other':
+                    (folder / 'other.txt').touch()
+                    stage('probe', folder, action='whole')
+                else:
+                    (folder / 'notes.pdf').touch()
+                    stage('probe', folder, action='split')
+                    stage('units', folder, schema=2, total_units=1, confirmed_units=[
+                        dict(path='notes.pdf', type='lesson', verified_by='inspected ' + name)])
+            stage('group', root / 'Left', groups=[dict(name='Both', units=[
+                'notes.pdf', str(root / 'Right' / 'notes.pdf')])])
+            packet = json.loads(run('decisions', root, '--round-two', '--fresh'))
+            answers = []
+            for q in packet['questions']:
+                answer = {k: q[k] for k in ('nodeId', 'groupId', 'observationId', 'unitIds')}
+                answer.update(mode='move', target='Archive', hypothesis='checked',
+                              verification=dict(method='inspect', findings='confirmed'),
+                              confirmation=dict(holds=True, confidence='high'))
+                answers.append(answer)
+            answer_file = base / 'answers.json'
+            answer_file.write_text(json.dumps(answers), encoding='utf-8')
+            run('decisions', root, '--answers', answer_file, '--fresh')
+            board = base / 'board.html'
+            run('ui', root, '--out', board, '--lang', 'en', '--no-open')
+            with sync_playwright() as playwright:
+                chrome = Path(r'C:\Program Files\Google\Chrome\Application\chrome.exe')
+                edge = Path(r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe')
+                browser = playwright.chromium.launch(executable_path=next(
+                    (str(path) for path in (chrome, edge) if path.is_file()), None))
+                page = browser.new_page(viewport=dict(width=390, height=844))
+                errors = []
+                page.on('pageerror', lambda exc: errors.append(str(exc)))
+                page.goto(board.as_uri())
+                self.assertEqual(page.evaluate('document.documentElement.scrollWidth'), 390)
+                page.locator('#groupSearch').fill('Both')
+                page.locator('article summary').click()
+                expect(page.locator('article')).to_contain_text('inspected Right')
+                expect(page.locator('article')).to_contain_text('Right/notes.pdf')
+                page.locator('#batch').click()
+                expect(page.locator('#reviewButton')).to_contain_text('(3)')
+                page.locator('#compare').click()
+                expect(page.locator('#overview')).to_contain_text('Duplicate names')
+                expect(page.locator('.trees section').last.locator('li b')).to_have_count(3)
+                page.keyboard.press('Escape')
+                page.locator('#undoButton').click()
+                expect(page.locator('#batch')).to_contain_text('(2)')
+                page.locator('#redoButton').click()
+                expect(page.locator('#batch')).to_be_hidden()
+                page.locator('#undoButton').click()
+                page.locator('.unit .port').first.click()
+                expect(page.locator('#backToCards')).to_be_visible()
+                page.locator('[data-target="@keep"] .target-port').click()
+                expect(page.locator('#batch')).to_contain_text('(1)')
+                page.locator('#batch').click()
+                expect(page.locator('#reviewButton')).to_contain_text('(1)')
+                page.locator('#byTarget').click()
+                expect(page.locator('#overview')).to_contain_text('Keep in place')
+                page.locator('.locate').filter(has_text='Left/notes.pdf').click()
+                expect(page.locator('article.focused')).to_contain_text('Both')
+                self.assertFalse(errors)
+                browser.close()
+            self.assertTrue((root / 'Left' / 'notes.pdf').is_file())
+            self.assertEqual(list((root / 'Archive').iterdir()), [])
+            self.assertFalse((root / '_organize' / 'journal.tsv').exists())
 
     def test_explicit_rename_exports_previews_executes_and_undoes(self):
         with tempfile.TemporaryDirectory(prefix='.tidy-file-tree-browser-rename-', dir=PROJECT) as tmp:
@@ -301,6 +402,101 @@ class BrowserRegression(unittest.TestCase):
                     if server.poll() is None:
                         server.terminate()
             self.assertEqual(sorted(root.rglob("*")), before)
+
+    def test_scan_tree_pagination_rescan_state_and_retry(self):
+        with tempfile.TemporaryDirectory(prefix=".tidy-file-tree-browser-page-", dir=PROJECT) as temp:
+            base = Path(temp)
+            root = base / "library"
+            root.mkdir()
+            for index in range(260):
+                (root / f"sub_{index:03}").mkdir()
+            (root / "sub_000" / "Inner").mkdir()
+            secret = root / "SECRET_UI_TEST"
+            secret.mkdir()
+            state = root / "_organize"
+            state.mkdir()
+            (state / "markers.tsv").write_text(
+                f"path\tkind\tby\tnote\tts\n{secret}\tSECRET\tfixture\t\t\n",
+                encoding="utf-8",
+            )
+            env = dict(os.environ, LOCALAPPDATA=str(base / "appdata"),
+                       XDG_STATE_HOME=str(base / "state"), PYTHONIOENCODING="utf-8")
+            if env.get("TIDY_FILE_TREE_BROWSER_USE_INSTALLED") != "1":
+                env["PYTHONPATH"] = str(PROJECT) + os.pathsep + env.get("PYTHONPATH", "")
+            command = [sys.executable, "-m", "tidy_file_tree", "scan", str(root),
+                       "--tree", "--depth", "1", "--no-open", "--lang", "en"]
+            with subprocess.Popen(command, cwd=temp, env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as server:
+                try:
+                    url = server.stdout.readline().strip()
+                    self.assertTrue(url.startswith("http://127.0.0.1:"), url)
+                    with sync_playwright() as p:
+                        chrome = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+                        edge = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+                        executable = chrome if chrome.is_file() else edge if edge.is_file() else None
+                        browser = p.chromium.launch(executable_path=str(executable) if executable else None)
+                        page = browser.new_page()
+                        page.set_default_timeout(7000)
+                        page.goto(url)
+                        load_more = page.locator('[data-load-more="0"]')
+                        expect(load_more).to_have_text("Load next batch of subfolders (+21)")
+                        self.assertNotIn("SECRET_UI_TEST", page.content())
+
+                        # Transient failure shows error + retry in both English and Chinese.
+                        def fail_expand(route):
+                            route.fulfill(status=500, content_type="application/json",
+                                          body='{"error":"temporary failure"}')
+
+                        page.route("**/expand?*", fail_expand)
+                        load_more.click()
+                        expect(load_more).to_have_text("Load failed · Retry")
+                        expect(page.locator("#details")).to_contain_text("Could not expand folder: temporary failure")
+                        page.locator("#lang-select").select_option("zh-CN")
+                        expect(load_more).to_have_text("加载失败，点击重试")
+                        page.locator("#lang-select").select_option("en")
+                        page.unroute("**/expand?*", fail_expand)
+
+                        # Retry loads the remaining 21 items with no duplicates.
+                        load_more.click()
+                        expect(load_more).to_be_hidden()
+                        expect(page.locator("#details")).to_contain_text("260")
+                        self.assertEqual(page.locator('#tree button[data-id]').count(), 261)
+                        self.assertNotIn("SECRET_UI_TEST", page.content())
+
+                        # Preserve selection across rescan and discard stale in-flight expand responses.
+                        page.locator('#tree button[data-id]').filter(has_text="sub_000").first.click()
+                        expect(page.locator("#details h2")).to_have_text("sub_000")
+                        page.evaluate("""() => {
+                            const orig = window.fetch.bind(window);
+                            window.__resolveStaleExpand = null;
+                            window.fetch = (input, init) => {
+                                const target = typeof input === 'string' ? input : String(input?.url || '');
+                                if (target.includes('expand?') && target.includes('sub_000')) {
+                                    return new Promise(resolve => {
+                                        window.__resolveStaleExpand = () => resolve(new Response(JSON.stringify({
+                                            children: [{name: 'STALE_GHOST_DIR', status: 'judged', kind: 'empty', basis: 'empty',
+                                                        files: 0, folders: 0, excluded: 0, limited: false, hasMore: false, unloaded: 0}],
+                                            limited: false, hasMore: false, remaining: 0, nextCursor: null, nextOffset: null, scanLimited: false
+                                        }), {status: 200, headers: {'Content-Type': 'application/json'}}));
+                                    });
+                                }
+                                return orig(input, init);
+                            };
+                        }""")
+                        page.locator('#details button[data-drill-node]').click()
+                        page.wait_for_function("() => typeof window.__resolveStaleExpand === 'function'")
+                        page.locator("#rescan").click()
+                        expect(page.locator("#summary")).to_contain_text("Scan complete")
+                        expect(page.locator("#details h2")).to_have_text("sub_000")
+                        page.evaluate("""async () => {
+                            window.__resolveStaleExpand();
+                            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                        }""")
+                        self.assertNotIn("STALE_GHOST_DIR", page.content())
+                        browser.close()
+                finally:
+                    if server.poll() is None:
+                        server.terminate()
 
     def test_history_filters_late_arrivals_and_browses_large_live_folders(self):
         with tempfile.TemporaryDirectory(prefix=".tidy-file-tree-history-browser-", dir=PROJECT) as temp:

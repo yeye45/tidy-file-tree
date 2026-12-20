@@ -1,124 +1,42 @@
-# 阶段产物 JSON Schema（S1 / S2 / S3）
+# 两轮数据约定
 
-本文件定义 `probe/` 目录下三类 JSON 产物的字段约定，以及**代码实际读取的字段**与**审计/展示字段**的区分。
+## 第一轮
 
----
+主代理发布到状态目录下的 `probe/`。每个节点、每种产物只允许一份。文件名用唯一任务编号，节点由绝对路径标识。写入同目录临时文件后原子改名。子代理分片和历史快照放在 `probe/` 以外。不要混入上一轮未核对的归组或旧回答。保留所有仍有效的排除和 `skip`。
 
-## 并发写入约定（多子代理）
-
-- 每个子代理只写**自己负责目录的专属文件名**（`probe_<路径SHA1前8位>.json`、`units_<唯一名>.json`、`group_<唯一名>.json`），不与其他子代理共用同一文件。
-- 写入时先写同目录临时文件再原子改名（`os.replace` / 临时 `.tmp` 落盘后重命名），防止 `progress` 或 `coverage` 在并发读取时读到半截 JSON。
-
----
-
-## 1. S1 探针产物：`probe_<sha1_8>.json`
+`probe_01.json` 记录边界。完整的文件夹或根层散件写 `whole`，无需另写清单。
 
 ```json
-{
-  "path": "D:/资料盘/Downloads",
-  "action": "split",
-  "confidence": "high",
-  "unit_why": "下载暂存区，内含独立安装包与文档，需按单元拆解",
-  "rename_to": null,
-  "merge_target": null,
-  "enter_children": [],
-  "actual": { "what": "下载暂存目录" },
-  "hypothesis": "名字为 Downloads，猜测是待分流的暂存区",
-  "verification": {
-    "method": "抽样检查子项形态与扩展名分布",
-    "findings": "含 6 个安装包、4 份 PDF、2 个视频目录"
-  },
-  "evidence": ["子项类型高度混杂，彼此无依赖关系"],
-  "confirmation": {
-    "holds": true,
-    "confidence": "high",
-    "why": "符合暂存区特征",
-    "residualRisk": "无"
-  }
-}
+{"path":"D:/资料/项目甲","action":"whole","is_unit":"whole","actual":{"what":"工程源文件及配套资源"},"unit_why":"工程文件通过相对路径引用资源","confidence":"high","version":1}
 ```
 
-### 字段说明
-
-| 字段 | 必填 | 类型 | 消费者（代码是否读取） | 说明 |
-|---|---|---|---|---|
-| `path` | **是** | `string`（绝对路径） | `coverage` / `decisions` / `plan` / `ui` / `progress` | 节点绝对路径 |
-| `action` | **是** | `string`（枚举） | `coverage` / `decisions` / `plan` / `ui` / `progress` | 见下方合法取值表 |
-| `enter_children` | 当 `action="enter"` | `string[]` 或 `{path: string}[]` | `coverage` / `progress` | 需要继续下钻的子目录路径清单 |
-| `rename_to` | 当 `action="rename"` | `string`（单文件名，无分隔符） | `decisions` / `plan` / `ui` | 建议的新目录名（仅零信息名使用） |
-| `merge_target` | 当 `action="merge"` | `string`（目标目录绝对路径） | `plan` / `ui` | 建议合并去向 |
-| `unit_why` | 推荐 | `string` | `decisions` / `plan` / `ui` | 一句话动作理由 |
-| `confidence` | 推荐 | `"high" \| "medium" \| "low"` | `decisions` / `ui` / `progress` | 置信度 |
-| `actual.what` | 可选 | `string` | `decisions` | 目录实际用途简述 |
-| `hypothesis` / `verification` / `confirmation` / `evidence` | 审计字段 | `object` / `string[]` | **仅展示/审计**（`ui` 展示 `evidence`；引擎不强校验文本质量） | 给人工复核的推理留痕 |
-
-### `action` 合法取值（共 9 个）
-
-| 值 | 语义 | 后续动作 |
-|---|---|---|
-| `keep` | 结构清晰、原地保留 | 结束，不进 S2 |
-| `enter` | 容器目录，需下钻到 `enter_children` | 对子节点派 S1 探针；若本层也需清点可进 S2 |
-| `split` | 内部含多个独立单元，需拆分归位 | 必须进 S2 清点 + S3 归组 |
-| `rename` | 零信息名（如 `新建文件夹`）自成一类，建议改名 | `plan` 可生成改名；或进 `ui.html` 节点级待拍板 |
-| `merge` | 整目录并入某个已知去向 | `plan` 检查信任区；或进 `ui.html` 节点级待拍板 |
-| `ask` | 事实清楚但存在主观取舍，需用户二选一/命名 | 进 `ui.html` 节点级待拍板 |
-| `uncertain` | 证据不足，拿不准，暂定不动待复核 | 进 `ui.html` 节点级待拍板（与 `unclear` 等价，优先用 `uncertain`） |
-| `unclear` | `uncertain` 的兼容旧名 | 同 `uncertain` |
-| `skip` | 受模型限制或已确认不纳入处理 | 跳过，不进 S2/S3/S4 |
-
----
-
-## 2. S2 最小单元清点产物：`units_<name>.json`
+容器示例用 `probe_02.json` 和 `units_02.json` 同时交付。`total_units` 只计已确认的单元，一个多路径单元计一次，子容器和未知项单列。`path` 是成员之一，`members` 为全部绑定路径。持久化时优先用绝对路径，以便移动时同步更新引用。
 
 ```json
-{
-  "path": "D:/资料盘/Downloads",
-  "total_units": 12,
-  "confirmed_units": [
-    { "path": "D:/资料盘/Downloads/MyGame", "unit_count": 1 }
-  ],
-  "loose_files_as_units": [
-    "D:/资料盘/Downloads/report.pdf"
-  ],
-  "sub_containers": [
-    { "path": "D:/资料盘/Downloads/SubBox" }
-  ]
-}
+{"path":"D:/资料/收件箱","action":"split","is_unit":"container","actual":{"what":"下载暂存"},"unit_why":"直接子项互相独立"}
 ```
-
-| 字段 | 必填 | 类型 | 说明 |
-|---|---|---|---|
-| `path` | **是** | `string` | 被清点目录的绝对路径 |
-| `total_units` | **是** | 非负整数 `int`（兼容整数值 `float`，禁止 `bool`/负数） | 最小单元总数 |
-| `confirmed_units` | 推荐 | `{path: string, unit_count?: int}[]` | S2 核对过的不可拆目录单元；`ui` 仅把 `unit_count == 1` 的项作为可执行来源 |
-| `loose_files_as_units` | 推荐 | `string[]` | 散落文件单元（绝对路径或相对 `path` 的文件名）；`ui` 用来核对可执行来源 |
-| `sub_containers` | 可选 | `string[]` 或 `{path: string}[]` | 发现的嵌套子容器，`coverage` 会纳入覆盖检查 |
-
----
-
-## 3. S3 归组产物：`group_<name>.json`
 
 ```json
-{
-  "path": "D:/资料盘/Downloads",
-  "groups": [
-    {
-      "name": "Python 教程视频",
-      "units": ["D:/资料盘/Downloads/ep01.mp4", "D:/资料盘/Downloads/ep02.mp4"],
-      "relation": "episode-complement",
-      "why": "同一门课的连续分集"
-    }
-  ],
-  "solo_units": ["D:/资料盘/Downloads/单独文件.pdf"],
-  "uncertain": ["D:/资料盘/Downloads/看不懂的包.bin"]
-}
+{"schema":2,"path":"D:/资料/收件箱","total_units":2,
+ "confirmed_units":[{"path":"D:/资料/收件箱/a.part1.rar","members":["D:/资料/收件箱/a.part1.rar","D:/资料/收件箱/a.part2.rar"],
+ "type":"分卷包","verified_by":"分卷编号和归档标识匹配","dependencies":["缺一卷无法解包"],"confidence":"high"}],
+ "loose_files_as_units":["D:/资料/收件箱/说明.pdf"],
+ "sub_containers":[{"path":"D:/资料/收件箱/待查"}],
+ "uncertain":[{"path":"D:/资料/收件箱/未知.bin","reason":"尚不清楚是否为程序数据"}]}
 ```
 
-| 字段 | 必填 | 类型 | 说明 |
-|---|---|---|---|
-| `path` | **是** | `string` | 所属节点绝对路径 |
-| `groups` | **是** | `object[]` | 归组列表；每项必含 `name: string`、`units: string[]`（或计数 `int`），可选 `relation`、`why` |
-| `groups[].relation` | 可选 | 枚举 | 合法取值：`theme`（同一类东西）、`multi-version`（同作品多版本）、`episode-complement`（同作品分集互补）、`cross-layer-dup`（跨层重复）、`form-cluster`（形态/来源相同的一批） |
-| `groups[].keep_together` | 可选 | `bool` | 已确认组内组件有强依赖。工作台仅允许用户选择移动已核实的完整目录或压缩包，分散组件只展示供复核 |
-| `solo_units` | 可选 | `string[]` | 独立单件，不强行归组；`ui` 会转为独立单件卡片 |
-| `uncertain` | 可选 | `string[]` | 暂定待复核项 |
+- 只下钻的容器写 `enter` 和 `enter_children`。所有直接子项均需交代。子容器另发独立任务，未调查的内容不能算完成。
+- `uncertain` 和兼容旧名 `unclear` 暂缓。`ask` 表示需要用户选择。`skip` 排除，明确排除项还须遵守保护标记。旧 `keep`、`merge`、`rename` 可读取，新的边界调查不提前填写去向。
+- `actual.what`、`type`、`verified_by`、`guess`、`evidence`、`dependencies`、`reason`、`confidence` 和 `version` 等依据随单元交接。只写授权范围内的简短事实。`unitId` 由规范化成员路径确定，成员路径改变后重新导出。证据改变会更新版本并使旧回答失效。
+
+## 第二轮
+
+`decisions <根> --round-two` 输出全局单元索引 `units`、去向问题 `questions`、候选 `zones`、偏好 `preferences`、用户待定项 `userDecisions` 和冲突 `conflicts`。按 [第二轮模板](grouping-task.md) 回填关系和去向。没有显式归组时，已标明边界的单元独立出题。
+
+兼容 `group_02.json`。可使用绝对路径、相对本节点的路径或 `{"unitId":"导出的完整 ID"}`。一个跨目录组只声明一次，保留每个成员的原节点。显式 S3 的 `groups`、`solo_units` 和 `uncertain` 要逐项覆盖清单。只给计数的旧产物无法证明逐项完整。多路径强依赖在第一轮用 `members`，旧组可用 `keep_together: true`。分散的绑定成员不得单独移动或改名。
+
+```json
+{"path":"D:/资料/收件箱","groups":[{"name":"交付文档","units":["D:/资料/收件箱/说明.pdf","D:/资料/其他/附录.pdf"],"relation":"theme","why":"同一项目编号"}],"solo_units":["D:/资料/收件箱/a.part1.rar"],"uncertain":[]}
+```
+
+显式归组调整后重新导出以获得新的问题标识。建议在新任务中直接用 `planningGroup` 记录跨目录关系，避免为归组单独发起一轮判断。

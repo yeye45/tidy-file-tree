@@ -15,6 +15,8 @@ verify.py —— 用已知答案的样本验证判据
     python core/verify.py run cases/ --verbose     显示每个用例结果
     python core/verify.py record <root> <out.json> 从当前判断生成用例
     python core/verify.py coverage <root>          规则覆盖统计
+    python core/verify.py sample SNAPSHOT [--count 100] [--seed 0] [--out FILE]
+    python core/verify.py score SNAPSHOT SAMPLE
 """
 import argparse
 import json
@@ -345,6 +347,34 @@ def cmd_coverage(args):
     return 0
 
 
+def cmd_sample(args):
+    """从 S4 快照抽取可复现的盲评样本，标准输出 JSON，可选安全写入新文件。"""
+    import assessment
+    from executor import write_artifact
+    from safety import SafetyError
+
+    snapshot = assessment.read_snapshot(args.snapshot)
+    sample = assessment.make_sample(snapshot, count=args.count, seed=args.seed)
+    payload = json.dumps(sample, ensure_ascii=False, indent=2)
+    if args.out is not None:
+        if not isinstance(args.out, str) or not args.out.strip():
+            raise SafetyError("输出文件路径不能为空")
+        write_artifact(args.out, (payload + "\n").encode("utf-8"))
+    print(payload)
+    return 0
+
+
+def cmd_score(args):
+    """对比人工标注样本与 S4 快照，标准输出 JSON 评分报告。"""
+    import assessment
+
+    snapshot = assessment.read_snapshot(args.snapshot)
+    sample = assessment.read_sample(args.sample)
+    report = assessment.score(snapshot, sample)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(
         description=__doc__,
@@ -365,12 +395,25 @@ def main(argv=None):
     s.add_argument("root")
     s.set_defaults(func=cmd_coverage)
 
+    s = sub.add_parser("sample", help="从 S4 快照抽取盲评样本")
+    s.add_argument("snapshot", metavar="SNAPSHOT")
+    s.add_argument("--count", type=int, default=100)
+    s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--out", metavar="FILE")
+    s.set_defaults(func=cmd_sample)
+
+    s = sub.add_parser("score", help="按标注样本给 S4 快照打分")
+    s.add_argument("snapshot", metavar="SNAPSHOT")
+    s.add_argument("sample", metavar="SAMPLE")
+    s.set_defaults(func=cmd_score)
+
     args = p.parse_args(argv)
     sys.path.insert(0, str(HERE))
     try:
         return args.func(args)
     except (OSError, ValueError) as exc:
-        print(f"无法完成验证: {exc}", file=sys.stderr)
+        detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        print(f"无法完成验证: {detail}", file=sys.stderr)
         return 1
 
 

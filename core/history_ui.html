@@ -231,6 +231,7 @@ footer{margin-top:18px;font-size:12px}
 <body>
 <header>
   <div class="brand-group"><span class="brand-icon" aria-hidden="true"></span><div><h1 id="title"></h1><p id="root"></p></div></div>
+  <!--REPORT_NAV-->
   <div class="header-actions">
     <span class="live-pill" id="livePill" hidden></span>
     <div class="mode-switch" id="modeSwitch" hidden>
@@ -370,6 +371,7 @@ const labels = {
   colOp:['操作','Action'], colFrom:['原路径','Source'], colTo:['目标路径','Destination'], colTime:['时间 / 编号','Time / #'], colState:['状态','Status'],
   blockers:['以下动作未通过安全预检，请按编号修正动作表后重新预演：','These actions failed preflight checks. Fix them by number and preview again:'],
   blockedReceipt:['本次预演存在拦截项，未生成执行清单（receipt）。修正以下动作后请重新预演：','This batch is blocked and no execution receipt was written. Fix these actions and preview again:'],
+  probeCount:['需同步引用的探针文件','Probe files with references to update'],
   parents:['将自动创建的父目录','Parent folders to be created'],
   previewFrom:['来源路径','Source'], previewTo:['预计落点','Expected destination'],
   previewSnapshot:['执行前预检快照，生成于 {time}（尚未改动任何文件）。','Preflight snapshot captured {time} (no files changed).'],
@@ -772,6 +774,7 @@ function operationCard(op) {
   } else if (op.before || op.after) {
     route = `<div class="route"><dl title="${esc(op.before || '')}"><dt>${t(preview ? 'previewFrom' : 'from')}</dt><dd>${beforeHtml}</dd></dl><span class="arrow" aria-hidden="true">→</span><dl title="${esc(op.after || '')}"><dt>${t(preview ? 'previewTo' : 'to')}</dt><dd>${afterHtml}</dd></dl></div>`;
   }
+  const refs = preview && op.probeCount ? `<div class="parents muted">${t('probeCount')} · ${Number(op.probeCount)}</div>` : '';
   const parents = op.parents?.length ? `<div class="parents muted">${t('parents')} · ${op.parents.map(p => esc(relPath(p))).join(' · ')}</div>` : '';
   const laterSeqs = op.events.flatMap(event => successors.get(event.seq) || []);
   const wasUndone = laterSeqs.length > 0 && op.direction !== 'undo';
@@ -801,7 +804,7 @@ function operationCard(op) {
   const cardCls = `operation kind-${esc(op.kind)}${op.direction ? ' dir-' + esc(op.direction) : ''}${wasUndone ? ' was-undone' : ''}`;
   return `<article class="${cardCls}" id="operation-${op.id}" tabindex="-1">
     <div class="op-head"><h3>${heading}</h3><div class="tag-group">${inverseTags.join('')}${crossTag}<span class="tag ${last.status}">${t(data.receiptBlocked ? 'eligible' : last.status)}</span></div></div>
-    ${route}${parents}${footerHtml}</article>`;
+    ${route}${parents}${refs}${footerHtml}</article>`;
 }
 
 function compactRow(op) {
@@ -922,6 +925,7 @@ function render(jump) {
 function applyLanguage(next) {
   lang = next;
   document.documentElement.lang = lang;
+  /*REPORT_LANGUAGE*/
   $('language').value = lang;
   for (const id of ['searchLabel','kindLabel','statusLabel','firstPage','previous','next','lastPage','viewList','viewCompact','viewGrouped']) $(id).textContent = t(id);
   for (const opt of $('pageSizeSelect').options) opt.textContent = t('perPage', {n: opt.value});
@@ -992,7 +996,7 @@ const doneFolderOps = data.operations
   .filter(op => op.kind === 'mkdir' && (op.after || op.before) && op._last?.status === 'done')
   .sort((a, b) => a._last.seq - b._last.seq);
 
-let appMode = (!preview && doneMoveOps.length > 0) ? 'explorer' : 'journal';
+let appMode = (!document.querySelector('.report-nav') && !preview && doneMoveOps.length > 0) ? 'explorer' : 'journal';
 let expCutoffSeq = 0;
 let expCurDir = '';
 let expNavStack = [];

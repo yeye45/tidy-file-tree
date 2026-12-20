@@ -6,6 +6,7 @@ from itertools import islice
 import json
 import os
 from pathlib import Path
+from report_nav import with_navigation
 import re
 import secrets as py_secrets
 import subprocess
@@ -382,9 +383,9 @@ def collect_history(journal, protection):
     }
 
 
-def render_document(data, lang, *, live=False):
+def render_document(data, lang, *, live=False, workspace=False):
     payload = json.dumps(data, ensure_ascii=False).replace('<', r'\u003c')
-    before, marker, after = TEMPLATE.read_text(encoding='utf-8').partition('__HISTORY_DATA__')
+    before, marker, after = with_navigation(TEMPLATE.read_text(encoding='utf-8'), 'history' if workspace else None).partition('__HISTORY_DATA__')
     if not marker:
         raise ValueError('Missing history data placeholder')
     head = before.replace('__HISTORY_LANG__', lang)
@@ -441,6 +442,7 @@ def write_preview(journal, out, prepared, blocked, external_roots, receipt_reque
             'id': details['row'], 'run': '', 'kind': 'cross-move' if action.get('cross') else action['op'],
             'direction': '', 'before': None if action['src'] == '-' else action['src'],
             'after': action['dst'], 'parents': details['parents'], 'events': [],
+            'probeCount': details.get('probeCount', 0),
         })
     write_report(out, {
         'mode': 'preview', 'root': str(journal.root), 'captured': datetime.now(timezone.utc).isoformat(),

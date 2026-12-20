@@ -25,16 +25,15 @@ def mk(base, name, content=b"x"):
 
 
 @contextmanager
-def isolated_analysis_env(base):
+def isolated_analysis_env():
     # Avoid inheriting this machine's real protection markers during synthetic scans.
-    local = os.path.join(base, ".local")
-    os.makedirs(local, exist_ok=True)
-    with patch.dict(os.environ, {"LOCALAPPDATA": local}):
-        yield
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix=".organizer-test-state-") as local:
+        with patch.dict(os.environ, {"LOCALAPPDATA": local, "XDG_STATE_HOME": local}):
+            yield
 
 
 def run_analyze(path, **kwargs):
-    with isolated_analysis_env(path + ".local"):
+    with isolated_analysis_env():
         return signals.analyze(path, **kwargs)
 
 
@@ -242,7 +241,7 @@ class TestScanSafetyAndSizing(unittest.TestCase):
                 if os.path.abspath(str(path)) == protected_dir:
                     raise AssertionError("opened protected directory")
                 return original(path)
-            with patch.object(signals.os, "scandir", side_effect=guarded_scandir), isolated_analysis_env(d + ".local"):
+            with patch.object(signals.os, "scandir", side_effect=guarded_scandir), isolated_analysis_env():
                 r = signals.analyze(d, totals=True)
             self.assertTrue(r["complete"])
             self.assertEqual(r["file-count-total"], 1)

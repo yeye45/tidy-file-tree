@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 import sys
 
-from executor import Journal
+from executor import Journal, guard
+from unit_index import UnitIndex, entries, paths
 from safety import (SafetyError, assert_no_links, block_kind, is_reparse, nested_policy_verdict,
                     is_system_attr, is_system_root, key, nested_verdict,
                     normal, organize_dir, within)
@@ -16,7 +17,7 @@ SKIP_NAMES = {
     '$recycle.bin', 'system volume information', '_organize',
     '_待删除', '_重复待确认', '_未归类',
 }
-ACTIONS = {'keep','enter','split','rename','merge','ask','skip','unclear','uncertain'}
+ACTIONS = {'whole','keep','enter','split','rename','merge','ask','skip','unclear','uncertain'}
 
 
 def _units_ok(value):
@@ -151,6 +152,36 @@ def cross_departures(root):
     return result
 
 
+def scope_index(root, locations, probes, units, groups, protection):
+    def named(records):
+        return {locations[k]: value for k, value in records.items()}
+    return UnitIndex(root, named(probes), named(units), named(groups), protection)
+
+
+def unlisted_children(root, node, inventory, protection):
+    """Only enumerate direct children of an enrolled container, never a whole unit."""
+    try:
+        guard(node, root, protection, allow_container=True)
+    except SafetyError:
+        return
+    if not os.path.isdir(node):
+        return
+    listed = set()
+    for _, item in entries(inventory):
+        for path in paths(node, item):
+            listed.add(key(path))
+    with os.scandir(node) as children:
+        for child in children:
+            if child.name.casefold() in SKIP_NAMES or is_reparse(child.path):
+                continue
+            if key(child.path) not in listed:
+                try:
+                    guard(child.path, root, protection, allow_container=True)
+                except SafetyError:
+                    continue
+                yield child.path
+
+
 def check(root, probe):
     root, probe = normal(root), Path(probe)
     assert_no_links(root)
@@ -165,6 +196,8 @@ def check(root, probe):
     enter_children = set()
     departures = None
     reported_departures = set()
+    sub_containers = set()
+    duplicate_nodes = set()
 
     def add(path, base=root, is_derived=False):
         nonlocal departures
@@ -193,7 +226,11 @@ def check(root, probe):
         if is_system_root(root) and (is_system_attr(entry.path) or not nested_verdict(
                 entry.path, allow_container=bool(protection.nested_rules), nested_rules=protection.nested_rules)[0]):
             continue
-        if entry.is_dir(follow_symlinks=False):
+        if entry.is_dir(follow_symlinks=False) or entry.is_file(follow_symlinks=False):
+            try:
+                guard(entry.path, root, protection, allow_container=True)
+            except SafetyError:
+                continue
             add(entry.path)
     if not block_kind(probe, markers) and probe.is_dir():
         for file in sorted(probe.glob('*.json')):
@@ -225,6 +262,7 @@ def check(root, probe):
                         raise SafetyError(f"action 无效或缺失（当前={obj.get('action')!r}，合法值：{valid}）")
                     children = obj.get('enter_children',[])
                 if node in destination:
+                    duplicate_nodes.add(node)
                     raise SafetyError('同一节点存在重复阶段产物')
                 children = children or []
                 if not isinstance(children,list):
@@ -234,6 +272,8 @@ def check(root, probe):
                     if not isinstance(value,str) or not value:
                         raise SafetyError('子节点缺少有效 path')
                     child_key = add(value,expected[node],is_derived=True)
+                    if child_key is not None and destination is units:
+                        sub_containers.add(child_key)
                     if child_key is not None and destination is probes and obj.get('action') == 'enter':
                         enter_children.add(child_key)
                 destination[node] = obj
@@ -242,12 +282,32 @@ def check(root, probe):
                                'groups':None,'status':'ERROR',
                                'missing':[str(exc) if isinstance(exc,SafetyError)
                                           else 'JSON 无法解析或文件无法读取']})
+    for node in duplicate_nodes:
+        for mapping in (probes, units, groups):
+            mapping.pop(node, None)
+    index = scope_index(root, expected, probes, units, groups, protection)
+    for node, path in list(expected.items()):
+        action = probes.get(node, {}).get("action")
+        if action not in ("split", "enter") and node not in units and node not in sub_containers:
+            continue
+        if action and action not in ("split", "enter"):
+            continue
+        try:
+            for child in unlisted_children(root, path, units.get(node, {}), protection):
+                child_key = add(child, is_derived=True)
+                if child_key:
+                    if child_key not in sub_containers or action == "enter":
+                        enter_children.add(child_key)
+                    if not action and node not in units:
+                        enter_children.add(node)
+        except (OSError, ValueError):
+            index.errors[node].append("无法核对直接子项")
     rows = []
     for node,path in sorted(expected.items()):
         if block_kind(path,markers):
             continue
         action = probes.get(node,{}).get('action')
-        missing = []
+        missing = list(index.errors.get(node, []))
         if not os.path.lexists(path):
             # 源路径已不存在（通常是已迁移或已删除），单独诊断，不算遗漏
             stale.append({'node': os.path.relpath(path, root), 'reason': '源路径已不存在'})
@@ -266,15 +326,18 @@ def check(root, probe):
             missing.append('S1探针')
         if action == 'split' and node not in units:
             missing.append('S2清点')
-        if node in units and node not in groups:
+        local = index.local.get(path)
+        if node in units and local is None:
             missing.append('S3归组')
+        if units.get(node, {}).get('uncertain'):
+            missing.append('S2 有待核实单元')
         row = {'node': os.path.relpath(path, root), 'action': action,
                'units': units.get(node, {}).get('total_units'),
                'groups': len(groups[node]['groups']) if node in groups else None,
                'status': 'MISSING' if missing else 'ok', 'missing': missing}
-        if node in units and node in groups:
+        if node in units and local is not None:
             try:
-                gaps, reason = grouping_coverage(path, units[node], groups[node], markers, root=root,
+                gaps, reason = grouping_coverage(path, units[node], local, markers, root=root,
                                                   nested_rules=protection.nested_rules)
                 missing.extend(gaps)
                 if missing:

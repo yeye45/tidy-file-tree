@@ -9,6 +9,7 @@ decisions.py —— 生成决策界面的数据，含新建分类的归属规划
   4. 输出 JSON 给 ui.html 用
 """
 import argparse
+import copy
 import json
 import hashlib
 import os
@@ -17,13 +18,18 @@ import sys
 import time
 import re
 from datetime import datetime
+from collections import Counter
 from functools import lru_cache
 from heapq import nsmallest
 from itertools import islice
 from pathlib import Path
 from types import SimpleNamespace
 
-from safety import SafetyError, assert_no_links, block_kind, is_reparse, nested_policy_verdict
+import name_summary
+from unit_index import UnitIndex, StageRecords, member_path
+from scan_cache import DirectoryScans
+from safety import (SafetyError, assert_no_links, block_kind, is_reparse,
+                    key, nested_policy_verdict, normal, read_path_check, within)
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 if hasattr(sys.stderr, "reconfigure"):
@@ -85,16 +91,17 @@ DEFAULT_NEW_CATEGORIES = {
 NEW_CATEGORIES = DEFAULT_NEW_CATEGORIES
 
 
-def load_probes(probe_dir, permit=None):
+def load_probes(probe_dir, permit=None, *, markers=(), stages=None):
+    stages = stages or StageRecords()
     probes, units, groups = {}, {}, {}
     if not probe_dir.is_dir():
         return probes, units, groups
-    for name in os.listdir(probe_dir):
+    for name in sorted(os.listdir(probe_dir)):
         if not name.endswith(".json"):
             continue
         try:
             path = probe_dir / name
-            if is_reparse(path):
+            if block_kind(path, markers) or is_reparse(path):
                 continue
             data = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
@@ -104,12 +111,10 @@ def load_probes(probe_dir, permit=None):
         path = data["path"]
         if not path or (permit is not None and not permit(path)):
             continue
-        if name.startswith("units_"):
-            units[path] = data
-        elif name.startswith("group_"):
-            groups[path] = data
-        elif not name.startswith("dup_"):
-            probes[path] = data
+        if not name.startswith("dup_"):
+            dest = units if name.startswith("units_") else groups if name.startswith("group_") else probes
+            stages.add(dest, normal(path), data)
+    stages.discard_conflicts(probes, units, groups)
     return probes, units, groups
 
 
@@ -142,19 +147,88 @@ def group_paths(group):
     members = group.get("units")
     if isinstance(members, list):
         for member in members:
-            path = member.get("path") if isinstance(member, dict) else member
-            if isinstance(path, str) and path:
-                yield path
+            value = member_path(member)
+            if value:
+                yield value
 
 
-def build_nodes(root, probes, units, groups):
+def visible_groups(root, path, record, protection):
+    """Project S3 into safe S4 groups before exposing labels, explanations or IDs."""
+    def restriction(value, *, descendants=True):
+        candidate = Path(path) / value
+        if not within(candidate, root, inclusive=False):
+            return "outside"
+        if protection is None:
+            return None
+        return block_kind(candidate, protection.markers, descendants=descendants) or (
+            None if nested_policy_verdict(candidate, protection.nested_rules,
+                                          descendants=descendants)[0] else "protected")
+
+    rows, withheld, remaining = [], False, []
+    for group in record.get("groups") or []:
+        if not isinstance(group, dict) or not isinstance(group.get("name"), str):
+            continue
+        try:
+            title_blocked = restriction(group["name"], descendants=False)
+        except (OSError, ValueError):
+            # A descriptive group title need not be a valid filename.
+            title_blocked = False
+        try:
+            members = [(value, restriction(value)) for value in group_paths(group)]
+        except (OSError, ValueError):
+            withheld = True
+            continue
+        blocked = {reason for _, reason in members if reason}
+        if title_blocked or blocked:
+            withheld = True
+            # Never reuse the mixed group's free text, member list or previous answers.
+            if not title_blocked and blocked == {"NO_TOUCH"} and not group.get("keep_together"):
+                remaining.extend(value for value, reason in members if not reason)
+            continue
+        rows.append({**group, "origin": "group"})
+
+    for field, origin in (("solo_units", "solo"), ("uncertain", "uncertain")):
+        for item in record.get(field) or []:
+            value = member_path(item)
+            if not value:
+                continue
+            try:
+                if restriction(value):
+                    withheld = True
+                    continue
+            except (OSError, ValueError):
+                withheld = True
+                continue
+            note = (item.get("reason") or item.get("why")) if isinstance(item, dict) else None
+            rows.append({"name": Path(value).name, "units": [value], "origin": origin,
+                         "why": note or ("待核实" if origin == "uncertain" else "独立单元")})
+
+    if remaining:
+        seen = {key(Path(path) / v) for g in rows for v in group_paths(g)}
+        for value in remaining:
+            ident = key(Path(path) / value)
+            if ident not in seen:
+                rows.append({"name": Path(value).name, "units": [value], "origin": "uncertain",
+                             "why": "原组含受保护成员，请单独复核"})
+                seen.add(ident)
+    return rows, withheld
+
+
+def build_nodes(root, probes, units, groups, protection=None, *, index=None):
+    index = index or UnitIndex(root, probes, units, groups, protection)
+    groups = index.groups
     nodes = []
     for path in sorted(set(probes) | set(units) | set(groups)):
-        if not os.path.isdir(path):
+        if not os.path.exists(path):
             continue
         p = probes.get(path) or {}
         u = units.get(path) or {}
         g = groups.get(path) or {}
+        visible, withheld = visible_groups(root, path, g, protection)
+        if key(path) in index.errors:
+            visible, withheld = [], True
+        if withheld or index.protected(path):
+            p = {"action": p.get("action")}
         group_occurrences = {}
         node = {
             "path": path,
@@ -162,12 +236,13 @@ def build_nodes(root, probes, units, groups):
             "name": os.path.basename(path.rstrip(os.sep)),
             "action": p.get("action"),
             "confidence": p.get("confidence"),
-            "what": (p.get("actual") or {}).get("what", ""),
+            "what": p["actual"].get("what", "") if isinstance(p.get("actual"), dict) else "",
             "unit_why": p.get("unit_why", ""),
             "rename_to": p.get("rename_to"),
             "total_units": u.get("total_units"),
             "groups": [{
                 "name": x.get("name", ""),
+                "origin": x["origin"],
                 "why": x.get("why", ""),
                 "relation": x.get("relation", ""),
                 "relationText": RELATION_TEXT.get(
@@ -177,15 +252,32 @@ def build_nodes(root, probes, units, groups):
                 "units": x.get("units") if isinstance(x.get("units"), list) else [],
                 "keep_together": x.get("keep_together") is True,
                 "fingerprint": group_key(x),
-            } for x in (g.get("groups") or [])],
-            "solo_n": len(g.get("solo_units") or []),
-            "uncertain_n": len(g.get("uncertain") or []),
+            } for x in visible],
+            "withheld": withheld,
+            "solo_n": sum(x["origin"] == "solo" for x in visible),
+            "uncertain_n": sum(x["origin"] == "uncertain" for x in visible),
         }
         for group in node["groups"]:
+            evidence = index.evidence(path, group_paths(group))
+            group["roundOne"] = evidence
+            group["unitIds"] = [item["unitId"] for item in evidence]
+            group["unitVersion"] = _digest([item["version"] for item in evidence])
+            if any(len(item["members"]) > 1 for item in evidence):
+                group["keep_together"] = True
+                group["compound"] = True
+            if any(item["kind"] == "uncertain" or item.get("boundary") in ("uncertain", "unclear", "ask")
+                   for item in evidence):
+                group["origin"] = "uncertain"
+                group["boundaryPending"] = True
+            elif group["origin"] == "solo" and evidence and evidence[0]["kind"] == "whole":
+                group["origin"] = "whole"
+                group["why"] = p.get("unit_why") or "完整单元"
             fp = group["fingerprint"]
             occurrence = group_occurrences.get(fp, 0)
             group_occurrences[fp] = occurrence + 1
-            group["id"] = f"{fp}:{occurrence}"
+            origin = group["origin"]
+            group["id"] = (f"{fp}:{occurrence}" if origin == "group" else
+                           f"{origin}:{fp}" + (f":{occurrence}" if occurrence else ""))
         nodes.append(node)
     return nodes
 
@@ -196,7 +288,7 @@ _FAST_COUNT_SKIP = {
 }
 
 
-def count_files(path, limit=20000, permit=None):
+def count_files(path, limit=20000, permit=None, *, scans=None):
     """粗数文件数，用于判断目录是否有内容（浅层 BFS 早停，避免大盘卡死）。"""
     from collections import deque
     n = 0
@@ -209,7 +301,7 @@ def count_files(path, limit=20000, permit=None):
         visited += 1
         try:
             subdirs = []
-            with os.scandir(cur) as it:
+            with (scans.open(cur, peek=True) if scans else os.scandir(cur)) as it:
                 for idx, e in enumerate(it):
                     if idx >= 400:
                         break
@@ -235,7 +327,7 @@ def count_files(path, limit=20000, permit=None):
 
 
 def collect_zones(root, max_depth=3, min_files=1, permit=None,
-                  count_limit=20000, max_zones=300, time_budget=4.0, *, nested_rules=()):
+                  count_limit=20000, max_zones=300, time_budget=4.0, *, nested_rules=(), scans=None, search=None):
     """收集候选去向，最多 3 层（数量与时间双有界，绝不卡死）。
 
     root 可以是单个路径，也可以是多个根（多盘）：
@@ -247,6 +339,7 @@ def collect_zones(root, max_depth=3, min_files=1, permit=None,
 
     每项：{path, label, depth, files, root}
     """
+    scans = scans or DirectoryScans()
     if isinstance(root, (list, tuple)):
         out = []
         seen = set()
@@ -256,7 +349,7 @@ def collect_zones(root, max_depth=3, min_files=1, permit=None,
                 continue
             seen.add(r)
             for z in collect_zones(r, max_depth, min_files, permit,
-                                   count_limit, max_zones, time_budget, nested_rules=nested_rules):
+                                   count_limit, max_zones, time_budget, nested_rules=nested_rules, scans=scans):
                 z["root"] = r
                 # 多盘时 label 加盘符前缀，避免同名混淆
                 drive = os.path.splitdrive(r)[0] or r.rstrip(os.sep)
@@ -278,18 +371,25 @@ def collect_zones(root, max_depth=3, min_files=1, permit=None,
     except (OSError, ValueError):
         active_home_key = None
 
+    def limited(reason):
+        if search is not None:
+            search["truncated"] = True
+            if reason not in search["limits"]:
+                search["limits"].append(reason)
+
     def walk(path, label, depth):
         if depth > max_depth or len(zones) >= max_zones:
-            return
+            return limited("depth" if depth > max_depth else "count")
         if deadline is not None and _time.monotonic() >= deadline:
-            return
+            return limited("time")
         try:
-            entries = sorted(os.scandir(path), key=lambda e: e.name)
+            with scans.open(path) as listing:
+                entries = sorted(listing, key=lambda e: e.name)
         except OSError:
-            return
+            return limited("read")
         for e in entries:
             if len(zones) >= max_zones or (deadline is not None and _time.monotonic() >= deadline):
-                return
+                return limited("count" if len(zones) >= max_zones else "time")
             if not e.is_dir(follow_symlinks=False):
                 continue
             name = e.name
@@ -325,7 +425,7 @@ def collect_zones(root, max_depth=3, min_files=1, permit=None,
                     if depth < max_depth:
                         walk(e.path, sub_label, depth + 1)
                 continue
-            files = count_files(e.path, limit=eff_limit, permit=permit)
+            files = count_files(e.path, limit=eff_limit, permit=permit, scans=scans)
             if files >= min_files and (not nested_rules or nested_verdict(e.path, nested_rules=nested_rules)[0]):
                 zones.append({
                     "path": e.path,
@@ -334,8 +434,12 @@ def collect_zones(root, max_depth=3, min_files=1, permit=None,
                     "files": files,
                 })
             # 继续下探（有内容才下探，省时间）
-            if files > 0 and depth < max_depth:
+            if depth >= max_depth:
+                limited("depth")
+            elif files > 0:
                 walk(e.path, sub_label, depth + 1)
+            else:
+                limited("empty-sample")
 
     walk(root, "", 1)
     return zones
@@ -384,7 +488,7 @@ SAMPLE_ENTRY_LIMIT = 10000
 SAMPLE_TIME_LIMIT = 0.75
 
 
-def sample_walk(path, permit=None, *, state=None):
+def sample_walk(path, permit=None, *, state=None, scans=None):
     """Yield a bounded, permission-pruned walk; report when traversal was cut short."""
     state = state if state is not None else {}
     state["truncated"] = False
@@ -400,7 +504,7 @@ def sample_walk(path, permit=None, *, state=None):
         visited_dirs += 1
         files, dirs = [], []
         try:
-            with os.scandir(folder) as entries:
+            with (scans.open(folder) if scans else os.scandir(folder)) as entries:
                 for entry in entries:
                     if visited_entries >= SAMPLE_ENTRY_LIMIT or time.monotonic() >= deadline:
                         state["truncated"] = True
@@ -424,24 +528,21 @@ def sample_walk(path, permit=None, *, state=None):
         pending.extend(os.path.join(folder, name) for name in reversed(dirs))
 
 
-def content_shape(path, max_files=2000, *, permit=None, candidates=None):
+def content_shape(path, max_files=2000, *, permit=None, candidates=None, scans=None):
     """看一个目录里装的是什么形态的文件。
 
     只统计扩展名分布，不读内容。成本低，但足以区分
     "安装包集合"和"成品媒体"这种关键差别。
     """
-    import os as _os
-    from collections import Counter
-
     ext_count = Counter()
     total = 0
     walk_state = {}
     try:
-        for folder, names in sample_walk(path, permit, state=walk_state):
+        for folder, names in sample_walk(path, permit, state=walk_state, scans=scans):
             if candidates is not None:
                 candidates.extend((name, os.path.join(folder, name)) for name in names)
             for f in nsmallest(max_files - total, names):
-                e = _os.path.splitext(f)[1].lower()
+                e = os.path.splitext(f)[1].lower()
                 ext_count[e] += 1
                 total += 1
                 if total >= max_files:
@@ -452,6 +553,11 @@ def content_shape(path, max_files=2000, *, permit=None, candidates=None):
     except OSError:
         return None
 
+    return _shape_counts(ext_count, walk_state)
+
+
+def _shape_counts(ext_count, walk_state):
+    total = sum(ext_count.values())
     if not total:
         return {"total": 0, "dominant": None,
                 "kind": "unknown" if walk_state.get("truncated") else "empty",
@@ -670,17 +776,25 @@ AI_TRIGGERS = {
     "shape_conflict":  "内容形态与目标类别冲突",
     "need_naming":     "候选类别需要命名",
     "cross_bucket":    "同系列跨桶",
+    "ambiguous":       "存在多个可能的分类或去向",
+    "uncertain":       "归组时仍有疑问",
+    "incomplete":      "证据不完整或成员形态不同",
 }
 AI_SAMPLE_LIMIT = 8
+MAX_OBSERVATION_WITNESSES = name_summary.MAX_PATHS + 2 * AI_SAMPLE_LIMIT + 1
 
 
 def needs_ai(suggest, shape=None):
     """这一组的建议，需不需要 AI 来判断？
 
-    返回 None 表示代码已能定论；否则返回触发原因。
+    仅用于筛选疑难项。普通去向仍由宿主判断。
     """
     if suggest.get("userDecision"):
         return None
+    if suggest.get("trigger"):
+        return suggest["trigger"]
+    if suggest.get("unmatched"):
+        return "no_rule_match"
     if suggest.get("needsCheck"):
         # needsCheck 为真就是代码对结论没把握，必须交人/AI
         # 有 evidence 说明是形态与名字的矛盾
@@ -689,13 +803,12 @@ def needs_ai(suggest, shape=None):
         return "need_naming"
 
     if suggest["mode"] == "keep":
+        if suggest.get("settled"):
+            return None
         if shape and shape.get("kind") not in (None, "mixed", "empty"):
             # 形态明确但没定去向 → 需要判断这是什么
             return "no_rule_match"
         return None
-
-    if suggest["mode"] == "new" and suggest.get("needsCheck"):
-        return "need_naming"
 
     return None
 
@@ -725,6 +838,9 @@ def build_ai_question(group_name, node_name, node_path, suggest,
             },
             "flow": "猜想 → 验证 → 确认",
             "fields": {
+                "mode": "keep 保留、move 移动、new 建议新建或 uncertain 暂缓。类别不代表动作。",
+                "target": "move 时填唯一的目标路径或标签",
+                "newName": "new 时填根目录下的新分类名称",
                 "hypothesis": "最初认为这是什么（写完再去验）",
                 "verification": {
                     "method": "怎么查的：先本地（类型分布/文件头/条目表），"
@@ -745,6 +861,8 @@ def build_ai_question(group_name, node_name, node_path, suggest,
 
 
 def _ai_question_text(suggest, shape=None, trigger=None):
+    if trigger in ("ambiguous", "uncertain", "incomplete"):
+        return AI_TRIGGERS[trigger] + "。请核对整组用途和候选去向，证据不足时选择 uncertain。"
     if trigger == "need_naming":
         target = (suggest.get("target") or suggest.get("newName")
                   or suggest.get("targetLabel") or "这个类别")
@@ -803,13 +921,13 @@ def _representative_sample_indices(names, limit):
     return selected
 
 
-def observe_sample_files(directory, root, *, permit=None, limit=AI_SAMPLE_LIMIT, candidates=None):
+def observe_sample_files(directory, root, *, permit=None, limit=AI_SAMPLE_LIMIT, candidates=None, scans=None):
     """Read bounded file metadata from representative names in the visible sample."""
     if candidates is None:
         candidates = []
         if directory:
             try:
-                for folder, names in sample_walk(directory, permit):
+                for folder, names in sample_walk(directory, permit, scans=scans):
                     candidates.extend((name, os.path.join(folder, name)) for name in names)
             except OSError:
                 pass
@@ -822,6 +940,33 @@ def observe_sample_files(directory, root, *, permit=None, limit=AI_SAMPLE_LIMIT,
     return samples
 
 
+def placement_status(group, record, *, current, user_choice=False):
+    """Describe a saved decision for display. Never infer a destination or authorize a move."""
+    unresolved = "boundary" if group.get("origin") == "uncertain" else "pending"
+    if user_choice:
+        return "user"
+    if record.get("conflictingAnswers"):
+        return "conflict"
+    suggestion = record.get("suggest") or {}
+    answer = suggestion.get("aiJudgement")
+    if not isinstance(answer, dict):
+        return unresolved
+    if not current or answer.get("unitIds") != group.get("unitIds"):
+        return "stale"
+    placement = answer.get("placement")
+    confirmation = answer.get("confirmation")
+    if (not isinstance(placement, dict) or not isinstance(confirmation, dict)
+            or confirmation.get("holds") is not True or confirmation.get("confidence") == "low"
+            or suggestion.get("needsCheck") or suggestion.get("placementPending")
+            or suggestion.get("userDecision") or not group.get("unitIds")
+            or placement.get("mode") not in ("move", "new", "keep")
+            or any(placement.get(k) != suggestion.get(k) for k in ("mode", "target", "newName", "newParent"))):
+        return unresolved
+    if unresolved == "boundary" and placement["mode"] != "keep":
+        return unresolved
+    return "verified"
+
+
 def observation_is_current(record, root, permit):
     """Check the bounded filesystem witnesses of an already applied AI answer."""
     observation_id = record.get("observationId")
@@ -830,7 +975,7 @@ def observation_is_current(record, root, permit):
     witnesses = record.get("observationWitnesses")
     if (not isinstance(observation_id, str) or not observation_id or not isinstance(answer, dict)
             or answer.get("observationId") != observation_id
-            or not isinstance(witnesses, list) or not 1 <= len(witnesses) <= 2 * AI_SAMPLE_LIMIT + 1):
+            or not isinstance(witnesses, list) or not 1 <= len(witnesses) <= MAX_OBSERVATION_WITNESSES):
         return False
     for item in witnesses:
         if not isinstance(item, (list, tuple)) or len(item) != 7 or not isinstance(item[0], str):
@@ -879,28 +1024,39 @@ def placement_review(group_name, *, keep_together=False, member_paths=()):
     if category:
         return {"mode": "keep", "needsCheck": True, "userDecision": True, "category": category,
                 "reason": "专用功能目录默认保留原位，去向由用户决定"}
-    if (re.search(r"\b(?:lora|checkpoint|safetensors|gguf)\b|ai\s*模型", name)
-            or any(Path(path).suffix.casefold() in MODEL_EXTENSIONS for path in member_paths)):
+    model_name = re.search(r"\b(?:lora|checkpoint|safetensors|gguf)\b|ai\s*模型", name)
+    if (any(Path(path).suffix.casefold() in MODEL_EXTENSIONS for path in member_paths)
+            or (model_name and not re.search(r"教程|入门|课程|使用说明|笔记", name))):
         return {"mode": "keep", "needsCheck": True, "userDecision": True, "category": "ai_model",
                 "reason": "保留模型现位置，核实应用配置中的模型路径后由用户决定"}
     return None
 
 
+def _zone_choices(group_name, zones, decision_rules):
+    # Keep every applicable rule. A candidate's size cannot establish ownership.
+    matched = []
+    for rule in decision_rules.CROSS_RULES:
+        hits = {k for k in rule["keys"] if k in group_name}
+        if hits:
+            matched.append((rule, hits))
+    choices = {}
+    for rule, hits in matched:
+        for preference, dest in enumerate(rule["to"]):
+            for zone in zones:
+                if dest.casefold() not in zone["label"].casefold():
+                    continue
+                # Prefer exact configured names over incidental substring matches.
+                rank = (len(hits), int(dest.casefold() == zone["label"].casefold()), -preference)
+                old = choices.get(zone["path"])
+                if old is None or rank > old[0]:
+                    choices[zone["path"]] = (rank, rule, zone)
+    return matched, choices
+
+
 def suggest_group(group_name, node_name, zones, node_path=None,
                   group_path=None, *, permit=None, shape=None, decision_rules=None,
                   keep_together=False, member_paths=()):
-    """给一组算出去向建议。
-
-    判断顺序（重要）：
-      ① 结构信号   —— 组内实际装的是什么形态的文件
-      ② 归属信号   —— 组在哪个目录下、那个目录是不是分类容器
-      ③ 名字信号   —— 关键词匹配（最弱，仅作兜底）
-
-    只看名字会出错：VOCALOID 叫"音源"但装的是安装包+声库，
-    归到"音乐"就错了。先看内容形态能避免这类错误。
-
-    返回 {mode, target, newName, newParent, reason, needsCheck, evidence}
-    """
+    """Rank candidate destinations and route competing or incomplete evidence to review."""
     review = placement_review(group_name, keep_together=keep_together, member_paths=member_paths)
     if review:
         return review
@@ -916,20 +1072,22 @@ def suggest_group(group_name, node_name, zones, node_path=None,
     if shape and shape.get("truncated"):
         evidence.append("已达目录采样上限，内容形态仅代表已查看项")
 
-    # ② 归属：组名含目录名，或所在目录本身是分类容器 → 原地
-    if node_name and node_name in group_name:
-        return {"mode": "keep", "reason": "组名含目录名，属本目录内部",
-                "needsCheck": False, "evidence": evidence}
-
-    if node_path and is_category_node(node_name or "", decision_rules.CATEGORY_NODE_NAMES):
-        return {"mode": "keep",
-                "reason": "所在目录已是分类目录，组在内部无需移动",
-                "needsCheck": False, "evidence": evidence}
-
-    # ③ 名字匹配
-    for rule in decision_rules.CROSS_RULES:
-        if not any(k in group_name for k in rule["keys"]):
-            continue
+    matched, choices = _zone_choices(group_name, zones, decision_rules)
+    if choices:
+        ranked = sorted(choices.values(), key=lambda item: item[2]["label"].casefold())
+        ranked.sort(key=lambda item: item[0], reverse=True)
+        rank, rule, zone = ranked[0]
+        labels = [item[2]["label"] for item in ranked]
+        candidate_info = {"candidates": labels[:12], "candidateCount": len(labels),
+                          "matchedKeys": sorted(set().union(*(hits for _, hits in matched)))}
+        competing = len(ranked) > 1 or len(matched) > 1
+        same_container = (node_path and is_category_node(node_name, decision_rules.CATEGORY_NODE_NAMES))
+        if ((len(ranked) > 1 and rank == ranked[1][0]) or same_container
+                or (node_name and node_name in group_name)):
+            same = bool(node_path and key(zone["path"]) == key(node_path) and not competing)
+            return {"mode": "keep", "needsCheck": not same, "evidence": evidence,
+                    "reason": "位于匹配的分类目录" if same else "当前归属或候选去向需要核实",
+                    **({"settled": True} if same else {"trigger": "ambiguous"}), **candidate_info}
 
         # 名字命中了，但如果内容形态与目标类别冲突，必须标出待确认
         #
@@ -967,23 +1125,17 @@ def suggest_group(group_name, node_name, zones, node_path=None,
                 conflict = True
                 evidence.append("内容是源码，但目标类别是成品类")
 
-        for t in rule["to"]:
-            cands = [z for z in zones if t.lower() in z["label"].lower()]
-            if cands:
-                cands.sort(key=lambda z: (z["depth"], -z["files"]))
-                return {"mode": "move", "target": cands[0]["path"],
-                        "targetLabel": cands[0]["label"],
-                        "reason": "命中跨类关键词",
-                        "needsCheck": conflict,
-                        "evidence": evidence}
+        return {"mode": "move", "target": zone["path"], "targetLabel": zone["label"],
+                "reason": "多个关键词规则命中，需核实" if competing else "命中分类关键词",
+                "needsCheck": conflict or competing, "evidence": evidence, **candidate_info,
+                **({"trigger": "ambiguous"} if competing else {})}
 
+    if matched:
         for cat, info in decision_rules.NEW_CATEGORIES.items():
             if any(k in group_name for k in info["keys"]):
-                return {"mode": "new", "newName": cat,
-                        "newParent": info["parent"],
-                        "reason": "盘上没有对应分类",
-                        "needsCheck": True,
-                        "evidence": evidence}
+                return {"mode": "new", "newName": cat, "newParent": info["parent"],
+                        "reason": "当前候选范围内未找到匹配分类", "trigger": "need_naming",
+                        "needsCheck": True, "evidence": evidence}
 
     # ④ 没有名字线索，但内容形态明确 → 按形态给建议
     if shape and shape["kind"] not in (None, "mixed", "empty"):
@@ -992,14 +1144,117 @@ def suggest_group(group_name, node_name, zones, node_path=None,
             info = decision_rules.NEW_CATEGORIES[hint]
             return {"mode": "new", "newName": hint,
                     "newParent": info["parent"],
-                    "reason": f"内容形态是 {shape['kind']}，但名字无线索",
+                    "reason": f"内容形态是 {shape['kind']}，但名字无线索", "trigger": "need_naming",
                     "needsCheck": True,
                     "evidence": evidence}
 
     return {"mode": "keep",
-            "reason": "无明显跨类特征" + ("（内容混杂）" if shape else ""),
-            "needsCheck": False, "evidence": evidence, "unmatched": True}
+            "reason": "尚未确认内容用途或去向，暂留原位",
+            "needsCheck": True, "evidence": evidence, "unmatched": True}
 
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+class DecisionContext:
+    """Bind a review to its policy, group metadata and every relevant destination."""
+
+    def __init__(self, zones, rule_state, setup, protection):
+        self.protection = protection
+        self.zones = zones
+        self.rules = rule_state
+        self.policy = _digest({
+            "rules": rule_state.CROSS_RULES, "new": rule_state.NEW_CATEGORIES,
+            "containers": sorted(rule_state.CATEGORY_NODE_NAMES), "setup": setup,
+            "nested": [(item.parent, item.exceptions) for item in protection.nested_rules],
+            "excluded": sorted(protection.extra_names),
+            "markers": sorted((m["kind"], str(m["path"])) for m in protection.markers),
+        })
+        self.full = self._scope(zones)
+
+    def _scope(self, zones):
+        return _digest([self.policy, sorted((z["label"], z["path"]) for z in zones)])
+
+    def group_scope(self, group):
+        _, choices = _zone_choices(group["name"], self.zones, self.rules)
+        # Without a rule-selected set any newly discovered folder may be relevant.
+        scope = self._scope(item[2] for item in choices.values()) if choices else self.full
+        return _digest([scope, group.get("origin"), group.get("why"),
+                        group.get("relation"), group.get("keep_together"), group.get("unitVersion")]), choices
+
+    def accepts(self, snapshot, record, group):
+        scope, choices = self.group_scope(group)
+        if record.get("contextId") != scope:
+            return False
+        if snapshot.get("contextId") == self.full:
+            return True
+        # Custom placements outside the rule-selected set and proposed new
+        # directories still depend on the full catalog.
+        suggestion = record.get("suggest")
+        if not isinstance(suggestion, dict):
+            return False
+        mode = suggestion.get("mode")
+        target = suggestion.get("target")
+        return mode == "keep" or (mode == "move" and isinstance(target, str) and target in choices)
+
+
+def decision_context(zones, rule_state, setup, protection):
+    return DecisionContext(zones, rule_state, setup, protection).full
+
+
+def recommend(node, group, zones, rule_state, permit, sample_permit, *, scans=None):
+    """Use one order-independent sample for routing in S4 and in the workbench."""
+    members = sorted({os.path.join(node["path"], m) for m in group_paths(group)})
+    review = placement_review(group["name"], keep_together=group.get("keep_together"),
+                              member_paths=members)
+    if review:
+        return review, None, None, []
+
+    candidates, kinds, counts = [], set(), Counter()
+    limited = len(members) > name_summary.MAX_PATHS
+    subset = members[:name_summary.MAX_PATHS]
+    budget = 2000 // max(1, len(subset))
+    first_dir = None
+    deadline = time.monotonic() + SAMPLE_TIME_LIMIT
+    for member in subset:
+        if time.monotonic() >= deadline or not permit(member):
+            limited = True
+            continue
+        if os.path.isdir(member):
+            first_dir = first_dir or member
+            files = []
+            shape = content_shape(member, max_files=budget, permit=sample_permit, candidates=files, scans=scans)
+            if not shape:
+                limited = True
+                continue
+            limited |= bool(shape.get("truncated"))
+            kinds.add(shape["kind"])
+            files = files[:budget]
+            candidates.extend(files)
+            counts.update(os.path.splitext(name)[1].lower() for name, _ in files)
+        elif os.path.isfile(member):
+            ext = os.path.splitext(member)[1].lower()
+            counts[ext] += 1
+            kinds.add(_shape_counts(Counter([ext]), {})["kind"])
+        else:
+            limited = True
+    shape = _shape_counts(counts, {"truncated": limited}) if members else None
+    if shape and len(kinds) > 1:
+        shape["memberKinds"] = sorted(kinds)
+        shape["kind"] = "mixed"
+    suggestion = suggest_group(group["name"], node["name"], zones, node["path"],
+                               shape=shape, decision_rules=rule_state)
+    if any(Path(name).suffix.casefold() in MODEL_EXTENSIONS for name, _ in candidates):
+        review = placement_review(group["name"], member_paths=(name for name, _ in candidates))
+        return review, shape, first_dir, candidates
+    if group.get("origin") == "uncertain" or limited or len(kinds) > 1:
+        trigger = "uncertain" if group.get("origin") == "uncertain" else "incomplete"
+        suggestion.update(mode="keep", needsCheck=True, trigger=trigger, reason=AI_TRIGGERS[trigger])
+        for field in ("target", "targetLabel", "newName", "newParent"):
+            suggestion.pop(field, None)
+    return suggestion, shape, first_dir, candidates
 
 
 def _boot_rules(root, *, decision_rules=None, quiet=False):
@@ -1107,8 +1362,8 @@ def load_policy_mapping(root):
         k: v for k, v in (data.get("mapping") or {}).items()
         if not k.startswith("_") and isinstance(v, str) and v.strip()
     }
-    setup = data.get("setup") or {}
-    return mapping, setup
+    setup = data.get("setup")
+    return mapping, setup if isinstance(setup, dict) else {}
 
 
 # 语义类别 id → 该类别包含哪些关键词（与 rules/default.json 的 categories 对应）
@@ -1160,14 +1415,14 @@ def apply_policy_mapping(mapping, *, decision_rules=None):
         # 找命中这些关键词的规则，改它的 to
         for rule in decision_rules.CROSS_RULES:
             rk = rule.get("keys") or []
-            if any(k in keys for k in rk):
+            if rule.get("category") == cat or ("category" not in rule and any(k in keys for k in rk)):
                 # 覆盖，不是追加——mapping 是权威
                 rule["to"] = [name]
                 changed += 1
                 break
         else:
             # 规则里没有这个类别 → 新建一条
-            decision_rules.CROSS_RULES.append({"keys": list(keys), "to": [name]})
+            decision_rules.CROSS_RULES.append({"category": cat, "keys": list(keys), "to": [name]})
             changed += 1
 
     # 有具体名字的都是分类容器
@@ -1185,12 +1440,94 @@ def _question_tier(suggest):
 ANSWER_ID_FIELDS = ("nodeId", "groupId", "observationId")
 
 
-def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False):
+def exact_zone(target, root, protection=None):
+    """Resolve a nominated absolute directory independently of the bounded catalog."""
+    if not root or not isinstance(target, str) or not os.path.isabs(target):
+        return None
+    from executor import Journal, guard
+    try:
+        protection = protection or Journal(root, allow_system_drive=True).protection(include_skips=True)
+        path = guard(target, root, protection)
+        relative = Path(path).relative_to(root)
+        if (not os.path.isdir(path) or block_kind(path, protection.markers, descendants=True)
+                or not nested_policy_verdict(path, protection.nested_rules, descendants=True)[0]
+                or relative.parts[0].casefold() in SYSTEM_DIRS):
+            return None
+        current = Path(root)
+        for part in relative.parts:
+            current /= part
+            if part.startswith(("_", ".", "$")) or getattr(current.stat(), "st_file_attributes", 0) & 6:
+                return None
+            guard(current, root, protection, allow_container=True)
+        return dict(path=path, label=relative.as_posix(), depth=len(relative.parts), files=0, exact=True)
+    except (OSError, ValueError):
+        return None
+
+
+def _answer_placement(answer, zones, label, *, bound, root, protection=None):
+    """Resolve an explicitly requested operation without touching the current suggestion."""
+    placement = answer.get("placement", {})
+    if not isinstance(placement, dict):
+        return None, "去向格式无效"
+    mode = placement.get("action", answer.get("mode"))
+    target = placement.get("target", answer.get("target"))
+    new_name = placement.get("newName", answer.get("newName"))
+    if any(k in placement and old in answer and placement[k] != answer[old]
+           for k, old in (("action", "mode"), ("target", "target"), ("newName", "newName"))):
+        return None, "回答中存在冲突的去向"
+    if placement.get("newParent") or answer.get("newParent"):
+        return None, "新目录的父级须另行确认"
+    if mode is None and target is not None:
+        mode = "move"
+    if mode is None and not bound and label and any(z["label"] == label for z in zones):
+        # Compatibility for the original parent/group API. CLI legacy answers are review-only.
+        mode, target = "move", label
+    if mode is None and new_name is None:
+        if "mode" in answer or "placement" in answer:
+            return None, "缺少有效的去向动作"
+        return None, None
+    if mode in ("uncertain", "defer"):
+        return None, "回答要求暂缓决定"
+    if mode == "keep" and target is None and new_name is None:
+        return {"mode": "keep"}, None
+    if mode == "move" and new_name is None:
+        matches = [z for z in zones if isinstance(target, str) and target in (z["path"], z["label"])]
+        if not matches and bound:
+            nominated = exact_zone(target, root, protection)
+            if nominated:
+                matches.append(nominated)
+        if len(matches) == 1:
+            zone = matches[0]
+            return {"mode": "move", "target": zone["path"], "targetLabel": zone["label"]}, None
+        return None, "回填目标未与 zones 中唯一的路径或标签精确匹配，未采用"
+    if mode == "new" and target is None:
+        name = label if new_name is None else new_name
+        if (not isinstance(name, str) or not name.strip() or name != name.rstrip(" .")
+                or re.search(r'[\\/:*?"<>|\x00-\x1f]', name) or name.casefold() == "_organize"
+                or any(z["label"].casefold() == name.casefold() for z in zones)):
+            return None, "新目录名称无效或已有同名目标"
+        if root is not None:
+            from executor import Journal, guard
+            protection = protection or Journal(root, allow_system_drive=True).protection(include_skips=True)
+            try:
+                proposed = guard(Path(root) / name, root, protection, descendants=True)
+                if os.path.lexists(proposed):
+                    return None, "已有同名目标"
+            except (ValueError, OSError):
+                return None, "新目录目标不可用"
+        return {"mode": "new", "newName": name, "newParent": None}, None
+    return None, "回答中的动作与去向不一致"
+
+
+def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False, root=None, protection=None):
     """Match current observed questions or unique legacy names, then record judgments."""
 
     try:
+        assert_no_links(answers_path)
         raw = Path(answers_path).read_text(encoding="utf-8-sig")
         payload = json.loads(raw)
+    except SafetyError:
+        raise
     except (OSError, ValueError) as exc:
         raise SafetyError(f"答案文件无法读取: {type(exc).__name__}") from exc
 
@@ -1209,6 +1546,7 @@ def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False):
     incomplete = []
     tier_rank = {"direct": 0, "verify": 1, "full": 2}
 
+    matched = {}
     for a in items:
         if not isinstance(a, dict):
             rejected["答案项必须是对象"] = rejected.get("答案项必须是对象", 0) + 1
@@ -1239,6 +1577,25 @@ def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False):
             message = "此组的去向由用户决定，已保留原位"
             rejected[message] = rejected.get(message, 0) + 1
             continue
+        if "unitIds" in a and a["unitIds"] != g.get("unitIds"):
+            message = "单元标识与问题不一致"
+            rejected[message] = rejected.get(message, 0) + 1
+            continue
+        matched.setdefault(id(g), (g, {}))[1][_digest(a)] = a
+
+    for g, variants in matched.values():
+        if len(variants) > 1:
+            message = "同一问题收到冲突回答，请主代理裁决"
+            rejected[message] = rejected.get(message, 0) + len(variants)
+            g["conflictingAnswers"] = [variants[k] for k in sorted(variants)]
+            g["suggest"].update(mode="keep", needsCheck=True, placementPending=True,
+                                aiJudgement=None, reason=message)
+            for field in ("target", "targetLabel", "newName", "newParent"):
+                g["suggest"].pop(field, None)
+            continue
+        g.pop("conflictingAnswers", None)
+        a = next(iter(variants.values()))
+        bound = "nodeId" in a
         review_only = not bound and legacy_review
         sg = g.setdefault("suggest", {})
         required_tier = verification_tier(g["name"], sg)
@@ -1246,37 +1603,14 @@ def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False):
         label = a.get("label")
         if not isinstance(label, str) or not label:
             label = cat
-        target_value = a.get("target")
-        matched_zone = None
-        invalid_target = False
-        if target_value is not None:
-            if isinstance(target_value, str):
-                by_path = [z for z in (zones or [])
-                           if z.get("path") == target_value]
-                by_label = [z for z in (zones or [])
-                            if z.get("label") == target_value]
-                exact = by_path if by_path else by_label
-                if len(exact) == 1:
-                    matched_zone = exact[0]
-                else:
-                    invalid_target = True
-            else:
-                invalid_target = True
-        elif isinstance(label, str):
-            by_label = [z for z in (zones or []) if z.get("label") == label]
-            if len(by_label) == 1:
-                matched_zone = by_label[0]
-        if matched_zone and not review_only:
-            sg["mode"] = "move"
-            sg["target"] = matched_zone["path"]
-            sg["targetLabel"] = matched_zone.get("label")
-            sg.pop("newName", None)
-            sg.pop("newParent", None)
-        elif cat and not invalid_target and not review_only:
-            sg["mode"] = "new"
-            sg["newName"] = label
-            sg["newParent"] = None
-
+        placement, problem = _answer_placement(a, zones or [], label, bound=bound, root=root, protection=protection)
+        if g.get("boundaryPending"):
+            problem = "第一轮边界未确认，请补查后更新单元清单"
+        if placement and placement["mode"] == "move" and any(
+                within(placement["target"], path) for unit in g.get("roundOne", []) for path in unit["members"]):
+            problem = "目标位于来源内部"
+        if placement and placement["mode"] == "new":
+            required_tier = "full"
         ver = a.get("verification") if isinstance(a.get("verification"), dict) else {}
         conf = a.get("confirmation") if isinstance(a.get("confirmation"), dict) else {}
 
@@ -1284,7 +1618,12 @@ def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False):
         sg["aiJudgement"] = {
             "category": cat,
             "label": label,
-            "target": matched_zone.get("path") if matched_zone else None,
+            "target": (placement or {}).get("target"),
+            "placement": placement,
+            "relation": a.get("relation"),
+            "planningGroup": a.get("planningGroup"),
+            "unitIds": g.get("unitIds", []),
+            "evidence": a.get("evidence") or [],
             "hypothesis": a.get("hypothesis") or "",
             "verification": {
                 "method": ver.get("method") or "",
@@ -1354,14 +1693,29 @@ def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False):
             else:
                 sg["needsCheck"] = not (conf.get("holds") is True)
 
-        if invalid_target:
-            sg["needsCheck"] = True
-            sg.setdefault("evidence", []).append(
-                "回填目标未与 zones 中唯一的路径或标签精确匹配，未采用")
-
         if review_only:
+            problem = "旧版回答未绑定当前观察，仅供人工复核"
+        elif conf.get("confidence") == "low":
+            problem = "判断置信度低，请复核"
+        elif not problem and placement is None and ("unitIds" in a or sg.get("mode") != "keep"
+                                                   or sg.get("trigger") in ("ambiguous", "incomplete", "uncertain")
+                                                   or g.get("origin") == "uncertain"
+                                                   or not (cat or label)):
+            problem = "只收到类别或证据，尚未确认去向"
+        if problem:
             sg["needsCheck"] = True
-            sg.setdefault("evidence", []).append("旧版回答未绑定当前观察，仅供人工复核")
+            sg.setdefault("evidence", []).append(problem)
+        # A legacy category-only reply can settle classification without authorizing
+        # a placement. Keep it out of repeated AI requests, but visible to the user.
+        sg["placementPending"] = placement is None or sg["needsCheck"]
+        if not sg["needsCheck"] and placement:
+            for field in ("target", "targetLabel", "newName", "newParent", "unmatched", "trigger"):
+                sg.pop(field, None)
+            sg.update(placement)
+            if placement["mode"] == "move" and not any(z["path"] == placement["target"] for z in zones or ()):
+                sg.setdefault("evidence", []).append("已按完整路径核实候选目录以外的目标")
+            sg["reason"] = {"keep": "复核建议保留", "move": "复核建议移动",
+                            "new": "复核建议新建分类"}[placement["mode"]]
 
         applied += 1
 
@@ -1379,9 +1733,127 @@ def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False):
         print(f"  已跳过 {count} 条回答：{reason}", file=sys.stderr)
     return applied, sum(rejected.values())
 
-def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False):
+def _answer_targets(answers_path, nodes):
+    """Identify (nodeId, groupId) pairs explicitly targeted by an answers file."""
+    try:
+        assert_no_links(answers_path)
+        payload = json.loads(Path(answers_path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return set()
+    items = payload.get("answers") if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        return set()
+    by_name = {}
+    for n in nodes:
+        for g in n["groups"]:
+            by_name.setdefault((n["name"], g["name"]), []).append((n.get("id"), g.get("id")))
+    targeted = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if any(field in item for field in ANSWER_ID_FIELDS):
+            nid, gid = item.get("nodeId"), item.get("groupId")
+            if isinstance(nid, str) and isinstance(gid, str):
+                targeted.add((nid, gid))
+        else:
+            parent, group = item.get("parent"), item.get("group")
+            if isinstance(parent, str) and isinstance(group, str):
+                targeted.update(by_name.get((parent, group), ()))
+    return targeted
+
+
+def reuse_saved_decisions(nodes, ai_questions, zones, saved, root, permit, *, skip_targets=(), context=None):
+    """Reuse valid, evidence-matching AI judgments from a prior snapshot; mark changed ones stale."""
+    if not isinstance(saved, dict) or not isinstance(saved.get("nodes"), list):
+        return 0, 0
+    saved_by_id = {}
+    for saved_node in saved["nodes"]:
+        if not isinstance(saved_node, dict):
+            continue
+        node_id = saved_node.get("id")
+        if not isinstance(node_id, str) or not node_id:
+            node_path = saved_node.get("path")
+            if not isinstance(node_path, str) or not node_path:
+                continue
+            node_id = os.path.normcase(os.path.normpath(node_path))
+        if not isinstance(saved_node.get("groups"), list):
+            continue
+        for saved_group in saved_node["groups"]:
+            if isinstance(saved_group, dict) and isinstance(saved_group.get("id"), str):
+                saved_by_id[(node_id, saved_group["id"])] = saved_group
+
+    by_group_id = {(n.get("id"), g.get("id")): g for n in nodes for g in n["groups"]}
+    valid_zones = set()
+    for z in zones or ():
+        if isinstance(z, dict) and isinstance(z.get("path"), str):
+            try:
+                valid_zones.add(key(z["path"]))
+            except (OSError, ValueError):
+                continue
+
+    reused = stale = 0
+    for q in ai_questions:
+        pair = (q.get("nodeId"), q.get("groupId"))
+        if pair in skip_targets:
+            continue
+        g = by_group_id.get(pair)
+        saved_group = saved_by_id.get(pair)
+        if not g or not saved_group:
+            continue
+        saved_suggest = saved_group.get("suggest")
+        saved_ai = saved_suggest.get("aiJudgement") if isinstance(saved_suggest, dict) else None
+        if not isinstance(saved_ai, dict):
+            if (saved_group.get("conflictingAnswers") and
+                    saved_group.get("observationId") == g.get("observationId")):
+                g["conflictingAnswers"] = saved_group["conflictingAnswers"]
+                q["status"] = "conflict"
+            continue
+        if g.get("suggest", {}).get("userDecision") or saved_suggest.get("userDecision"):
+            continue
+        mode = saved_suggest.get("mode")
+        if mode == "keep":
+            mode_ok = True
+        elif mode == "move":
+            target = saved_suggest.get("target")
+            try:
+                mode_ok = isinstance(target, str) and (key(target) in valid_zones or
+                    bool(exact_zone(target, root, context.protection if context else None)))
+            except (OSError, ValueError):
+                mode_ok = False
+        elif mode == "new":
+            new_name = saved_suggest.get("newName")
+            new_parent = saved_suggest.get("newParent") or root
+            mode_ok = (isinstance(new_name, str) and bool(new_name.strip())
+                       and new_name not in (".", "..") and os.path.basename(new_name) == new_name
+                       and isinstance(new_parent, str) and permit(os.path.join(new_parent, new_name)))
+        else:
+            mode_ok = False
+
+        current = (
+            mode_ok
+            and (context is None or context.accepts(saved, saved_group, g))
+            and saved_group.get("fingerprint") == g.get("fingerprint")
+            and saved_group.get("observationId") == g.get("observationId")
+            and saved_ai.get("observationId") == g.get("observationId")
+            and observation_is_current(saved_group, root, permit)
+        )
+        if current:
+            g["suggest"] = copy.deepcopy(saved_suggest)
+            q["aiJudgement"] = copy.deepcopy(saved_ai)
+            if isinstance(g["suggest"].get("tier"), str):
+                q["tier"] = g["suggest"]["tier"]
+            q["status"] = "needs_review" if g["suggest"].get("needsCheck") else "confirmed"
+            reused += 1
+        else:
+            q["status"] = "stale"
+            stale += 1
+    return reused, stale
+
+
+def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False,
+                  existing_decisions=None, reuse_existing=False, answers_path=None):
     """Build fresh, protected group decisions for both S4 and rule verification."""
-    from executor import Journal, guard
+    from executor import Journal, check_artifact_path, guard
 
     journal = Journal(root, allow_system_drive=allow_system_drive)
     root = str(journal.root)
@@ -1394,7 +1866,7 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False):
 
     decision_rules = new_decision_rules()
     _boot_rules(root, decision_rules=decision_rules, quiet=quiet)
-    mapping, _ = load_policy_mapping(root)
+    mapping, setup = load_policy_mapping(root)
     if mapping:
         updated = apply_policy_mapping(mapping, decision_rules=decision_rules)
         if not quiet:
@@ -1403,7 +1875,8 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False):
     @lru_cache(maxsize=8192)
     def permitted(path):
         try:
-            guard(path, root, protection, allow_container=True)
+            with read_path_check():
+                guard(path, root, protection, allow_container=True)
         except (OSError, ValueError):
             return False
         return True
@@ -1423,54 +1896,67 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False):
         return ((not folder_has_marks(os.path.dirname(path)) or unmarked(path))
                 and nested_policy_verdict(path, protection.nested_rules, allow_container=True)[0])
 
-    def group_permitted(path, group):
-        if not isinstance(group, dict) or not isinstance(group.get("name"), str):
-            return False
+    @lru_cache(maxsize=8192)
+    def summary_permit(path):
         try:
-            if block_kind(Path(path) / group["name"], protection.markers):
-                return False
+            with read_path_check():
+                candidate = normal(path)
+                if is_reparse(candidate):
+                    return False
+                allow_root = key(candidate) == key(root)
+                guard(candidate, root, protection, allow_root=allow_root, allow_container=True)
+                return (unmarked(candidate)
+                        and nested_policy_verdict(candidate, protection.nested_rules, allow_container=True)[0])
         except (OSError, ValueError):
-            # Group titles are free text and may not parse as paths.
-            pass
-        return all(unmarked(Path(path) / member, descendants=True)
-                   and nested_policy_verdict(Path(path) / member, protection.nested_rules, descendants=True)[0]
-                   for member in group_paths(group))
+            return False
 
-    probes, units, groups = load_probes(probe_dir, permit=permitted)
-    for path, record in groups.items():
-        # A group title or notes can also describe its protected members.
-        record["groups"] = [
-            group for group in (record.get("groups") or [])
-            if group_permitted(path, group)
-        ]
-    nodes = build_nodes(root, probes, units, groups)
-    zones = collect_zones(root, permit=sample_permitted, nested_rules=protection.nested_rules)
+    stages = StageRecords()
+    probes, units, groups = load_probes(probe_dir, permit=permitted, markers=protection.markers, stages=stages)
+    index = UnitIndex(root, probes, units, groups, protection)
+    confirmed_units = {ident: path for ident, path in index.sources()
+                       if index.by_path[ident]["kind"] != "whole" and permitted(path)
+                       and os.path.lexists(path) and not is_reparse(path)}
+    nodes = build_nodes(root, probes, units, groups, protection, index=index)
+    scans = DirectoryScans()
+    search = dict(truncated=False, limits=[])
+    zones = collect_zones(root, permit=permitted, min_files=0, count_limit=1,
+                          nested_rules=protection.nested_rules, scans=scans, search=search)
+    context = DecisionContext(zones, decision_rules, setup, protection)
 
     unmatched = []
     ai_questions = []
+    name_summaries = {}
 
     for n in nodes:
         for g in n["groups"]:
-            members = [os.path.join(n["path"], member) for member in group_paths(g)]
-            review = placement_review(g["name"], keep_together=g.get("keep_together"),
-                                      member_paths=members)
-            group_path = (None if review else
-                          next((path for path in members if permitted(path) and os.path.isdir(path)), None))
-            candidates = []
-            shape = content_shape(group_path, permit=sample_permitted,
-                                  candidates=candidates) if group_path else None
+            members = sorted(os.path.join(n["path"], member) for member in group_paths(g))
+            confirmed_members = []
+            seen_confirmed = set()
+            for member in members:
+                try:
+                    resolved = confirmed_units.get(key(member))
+                except (OSError, ValueError):
+                    resolved = None
+                if resolved:
+                    resolved_key = key(resolved)
+                    if resolved_key not in seen_confirmed:
+                        seen_confirmed.add(resolved_key)
+                        confirmed_members.append(resolved)
+
+            suggestion, shape, group_path, candidates = recommend(
+                n, g, zones, decision_rules, permitted, sample_permitted, scans=scans)
             g["shape"] = shape
-            suggestion = review or suggest_group(g["name"], n["name"], zones, n["path"], shape=shape,
-                                                 decision_rules=decision_rules)
             g["suggest"] = suggestion
             suggestion["tier"] = verification_tier(g["name"], suggestion, shape)
             suggestion["aiJudgement"] = None
 
             trigger = needs_ai(suggestion, shape)
-            if trigger == "no_rule_match":
+            if trigger == "no_rule_match" and shape and shape["kind"] not in ("empty", "mixed", "unknown"):
                 unmatched.append((g["name"], shape["kind"]))
-            if not trigger:
+            if suggestion.get("userDecision"):
                 continue
+            trigger = trigger or "placement"
+            suggestion["placementPending"] = True
 
             observed_members = []
             for path in islice(members, AI_SAMPLE_LIMIT):
@@ -1482,27 +1968,99 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False):
             sample_dir = group_path
             if not sample_dir and not observed_members and permitted(named_path) and os.path.isdir(named_path):
                 sample_dir = named_path
-            samples = observe_sample_files(
-                sample_dir, root, permit=sample_permitted,
-                candidates=candidates if group_path else None,
-            )
+
+            group_summary = None
+            scope_key = None
+            summary_witnesses = []
+            summary_candidates = []
+            if confirmed_members:
+                candidate_summary = name_summary.summarize_sources(
+                    confirmed_members, permit=summary_permit, candidates=summary_candidates, scans=scans)
+                if candidate_summary.get("directories"):
+                    group_summary = candidate_summary
+                    summarized_paths = [row["path"] for row in group_summary["directories"]]
+                    scope_digest = hashlib.sha256(
+                        json.dumps([n["id"], g["id"], summarized_paths], ensure_ascii=False).encode("utf-8")
+                    ).hexdigest()[:16]
+                    scope_key = f"s2:{scope_digest}"
+                    name_summaries[scope_key] = {
+                        "scope": scope_key,
+                        "sourceCount": len(confirmed_members),
+                        "summary": group_summary,
+                    }
+                    for dir_path in summarized_paths:
+                        if permitted(dir_path):
+                            dir_evidence = observe_path(dir_path, root)
+                            if dir_evidence:
+                                summary_witnesses.append(dir_evidence)
+
+            if group_summary is not None:
+                samples = observe_sample_files(
+                    None, root, permit=summary_permit,
+                    candidates=summary_candidates,
+                )
+            else:
+                samples = observe_sample_files(
+                    sample_dir, root, permit=sample_permitted,
+                    candidates=candidates if group_path else None, scans=scans,
+                )
             files = samples + [item for item in observed_members if stat.S_ISREG(item[1])]
             samples = list(dict.fromkeys(files))[:AI_SAMPLE_LIMIT]
             q = build_ai_question(g["name"], n["name"], n["path"], suggestion, shape,
                                   [os.path.basename(item[0]) for item in samples], trigger=trigger)
             q["trigger"] = trigger
+            q["origin"] = g["origin"]
+            q["unitIds"] = g["unitIds"]
+            q["roundOne"] = g["roundOne"]
+            q["boundaryPending"] = g.get("boundaryPending", False)
+            q["groupReason"] = g["why"]
+            q["relation"] = g["relation"]
+            q["candidateLabels"] = suggestion.get("candidates", [])
+            q["candidateCount"] = suggestion.get("candidateCount", 0)
+            q["matchedKeys"] = suggestion.get("matchedKeys", [])
+            q["preferences"] = {k: setup[k] for k in ("goal", "video_split", "tool_vs_product",
+                                                       "game_split", "depth_preference") if k in setup}
             q["nodeId"] = n.get("id")
             q["groupId"] = g.get("id")
             q["status"] = "pending"
-            q["triggerText"] = AI_TRIGGERS.get(trigger, trigger)
+            q["triggerText"] = AI_TRIGGERS.get(trigger, "全局去向判断")
+            if scope_key is not None:
+                q["sampleScope"] = scope_key
             sample_folder = observe_path(sample_dir, root) if sample_dir else None
-            witnesses = list(dict.fromkeys(observed_members + samples + ([sample_folder] if sample_folder else [])))
-            evidence = [q, suggestion.get("target"), suggestion.get("newParent"), g["relation"],
+            witnesses = list(dict.fromkeys(
+                observed_members + summary_witnesses + samples
+                + ([sample_folder] if sample_folder else [])
+            ))
+            witnesses = [
+                item for item in witnesses
+                if Path(item[0]).parts and ".." not in Path(item[0]).parts
+            ]
+            g["contextId"], _ = context.group_scope(g)
+            evidence = [g["contextId"], q, suggestion.get("target"), suggestion.get("newParent"), g["relation"],
                         g["why"], witnesses]
+            if group_summary is not None:
+                evidence.append(group_summary)
             observation_id = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode("utf-8")).hexdigest()
             q["observationId"] = g["observationId"] = observation_id
             g["observationWitnesses"] = witnesses
             ai_questions.append(q)
+
+    if reuse_existing or existing_decisions is not None:
+        snapshot_path = Path(existing_decisions) if existing_decisions else journal.state_dir / 'decisions.json'
+        if os.path.lexists(snapshot_path):
+            checked_snapshot = check_artifact_path(snapshot_path)
+            if checked_snapshot.is_file():
+                try:
+                    saved = json.loads(checked_snapshot.read_text(encoding='utf-8-sig'))
+                except (OSError, ValueError):
+                    saved = None
+                if (isinstance(saved, dict) and isinstance(saved.get('root'), str)
+                        and key(saved['root']) == key(root)):
+                    skip_targets = _answer_targets(answers_path, nodes) if answers_path else set()
+                    reuse_saved_decisions(
+                        nodes, ai_questions, zones, saved, root, permitted,
+                        skip_targets=skip_targets, context=context,
+                    )
 
     # ── 第二遍：从未匹配上的组里发现新类别候选 ──
     proposals = propose_new_categories(unmatched)
@@ -1527,6 +2085,8 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False):
     summary, new_dirs = summarize_decisions(nodes)
     return {
         "root": root,
+        "contextId": context.full,
+        "policyId": context.policy,
         "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "nodes": nodes,
         "zones": zones,
@@ -1534,6 +2094,16 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False):
         "newDirs": new_dirs,
         "proposedCategories": proposal_out,
         "aiQuestions": ai_questions,
+        "nameSummary": name_summaries,
+        "zoneSearch": search,
+        "units": {item["unitId"]: item for n in nodes for g in n["groups"] for item in g["roundOne"]},
+        "preferences": {"setup": {k: setup[k] for k in ("goal", "video_split", "tool_vs_product",
+                         "game_split", "depth_preference", "adult_separation", "instructions") if k in setup},
+                        "mapping": mapping},
+        "conflicts": [{"nodeId": k, "reason": "同一节点存在重复阶段产物"} for k in sorted(stages.conflicts)]
+                     + [{"nodeId": k, "reason": why} for k in sorted(index.errors) for why in index.errors[k]]
+                     + [{"nodeId": n["id"], "groupId": g["id"], "answers": g["conflictingAnswers"]}
+                        for n in nodes for g in n["groups"] if g.get("conflictingAnswers")],
     }
 
 
@@ -1546,7 +2116,8 @@ def summarize_decisions(nodes):
             mode = suggestion["mode"]
             summary["total"] += 1
             summary[mode] += 1
-            if suggestion.get("needsCheck") or (group.get("observationId") and not suggestion.get("aiJudgement")):
+            if (suggestion.get("needsCheck") or suggestion.get("placementPending")
+                    or (group.get("observationId") and not suggestion.get("aiJudgement"))):
                 summary["needCheck"] += 1
             if mode == "new" and suggestion.get("newName"):
                 name = suggestion["newName"]
@@ -1563,13 +2134,21 @@ def main():
     ap.add_argument('--root', required=True)
     ap.add_argument('--probe')
     ap.add_argument('--out')
+    ap.add_argument('--round-two', action='store_true', help='导出完整单元、候选与全局去向任务')
+    ap.add_argument('--fresh', action='store_true', help='重新判断，不复用上次去向')
     ap.add_argument('--need-ai', action='store_true',
                     help='只输出需要 AI 判断的，附完整事实')
     ap.add_argument('--answers', help='AI 判断结果 JSON，回填到建议里')
     ap.add_argument('--allow-system-drive', action='store_true')
     args = ap.parse_args()
     try:
-        data = evaluate_root(args.root, args.probe, allow_system_drive=args.allow_system_drive)
+        data = evaluate_root(
+            args.root, args.probe,
+            allow_system_drive=args.allow_system_drive,
+            existing_decisions=None if args.fresh else args.out,
+            reuse_existing=not args.fresh,
+            answers_path=args.answers,
+        )
     except (OSError, ValueError) as exc:
         ap.error(f"无法安全读取整理范围: {exc}")
     nodes = data["nodes"]
@@ -1578,10 +2157,19 @@ def main():
     # --answers：回填 AI 判断
     if args.answers:
         try:
-            applied, missed = apply_answers(nodes, args.answers, zones=data["zones"], legacy_review=True)
+            from executor import Journal
+            protection = Journal(data["root"], allow_system_drive=True).protection(include_skips=True, probe=args.probe)
+            applied, missed = apply_answers(nodes, args.answers, zones=data["zones"], legacy_review=True,
+                                            root=data["root"], protection=protection)
         except SafetyError as exc:
             ap.error(str(exc))
         by_group_id = {(n["id"], g["id"]): g["suggest"] for n in nodes for g in n["groups"]}
+        for n in nodes:
+            for g in n["groups"]:
+                if g.get("conflictingAnswers"):
+                    conflict = dict(nodeId=n["id"], groupId=g["id"], answers=g["conflictingAnswers"])
+                    if conflict not in data["conflicts"]:
+                        data["conflicts"].append(conflict)
         for q in data["aiQuestions"]:
             suggestion = by_group_id[(q["nodeId"], q["groupId"])]
             if suggestion.get("aiJudgement"):
@@ -1591,11 +2179,32 @@ def main():
         data["summary"], data["newDirs"] = summarize_decisions(nodes)
         print(f"回填 {applied} 组判断", file=sys.stderr)
 
-    # --need-ai：只输出问题清单，方便喂给 AI
+    if args.round_two:
+        if args.need_ai or args.answers:
+            ap.error("--round-two 仅导出全集，请单独使用")
+        packet = {k: data[k] for k in ("root", "units", "zones", "zoneSearch", "preferences", "conflicts")}
+        packet["questions"] = [{k: v for k, v in q.items() if k not in ("requiredOutput", "roundOne", "preferences", "sampleScope")}
+                               for q in data["aiQuestions"]]
+        for q in packet["questions"]:
+            if q["status"] == "confirmed" and not q["aiJudgement"].get("placement"):
+                q["status"] = "needs_review"
+        packet["userDecisions"] = [dict(nodeId=n["id"], groupId=g["id"], unitIds=g["unitIds"], reason=g["suggest"]["reason"])
+                                   for n in nodes for g in n["groups"] if g["suggest"].get("userDecision")]
+        print(json.dumps(packet, ensure_ascii=False, indent=2))
+        return int(bool(packet["conflicts"]))
+
+    # --need-ai：旧版疑难项筛选
     if args.need_ai:
-        print(json.dumps({"questions": data["aiQuestions"]},
+        pending_questions = [q for q in data["aiQuestions"] if q.get("status") != "confirmed" and q["trigger"] != "placement"]
+        all_summaries = data.get("nameSummary") or {}
+        pending_summaries = {
+            q["sampleScope"]: all_summaries[q["sampleScope"]]
+            for q in pending_questions
+            if isinstance(q.get("sampleScope"), str) and q["sampleScope"] in all_summaries
+        }
+        print(json.dumps({"questions": pending_questions, "nameSummary": pending_summaries},
                          ensure_ascii=False, indent=2))
-        return 1 if data["aiQuestions"] or missed else 0
+        return 1 if pending_questions or missed else 0
 
     out = Path(args.out) if args.out else organize_dir(data["root"]) / 'decisions.json'
 
@@ -1625,7 +2234,7 @@ def main():
         for d in data["newDirs"]:
             parent = d["parent"] or "根目录"
             print(f'    {parent} / {d["name"]}　({d["count"]} 组)')
-    return int(bool(missed))
+    return int(bool(missed or data["conflicts"]))
 
 
 if __name__ == '__main__':

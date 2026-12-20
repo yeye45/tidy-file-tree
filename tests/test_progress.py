@@ -153,7 +153,8 @@ class ProgressDashboardTests(unittest.TestCase):
         media = self.root / 'Media'
         secret = self.root / 'PRIVATE_KEYS_TOP_SECRET'
         quarantine = self.root / '_待删除'
-        for d in (dl, media, secret, quarantine):
+        foreign = self.root / 'OTHER_PERSON'
+        for d in (dl, media, secret, foreign, quarantine):
             d.mkdir()
         (quarantine / 'dup1.zip').write_text('a', encoding='utf-8')
         (quarantine / 'dup2.zip').write_text('b', encoding='utf-8')
@@ -168,9 +169,11 @@ class ProgressDashboardTests(unittest.TestCase):
         }), encoding='utf-8')
         (org / 'markers.tsv').write_bytes(encode_tsv([
             {'path': str(secret), 'kind': 'SECRET', 'by': 'user', 'note': 'keys', 'ts': '2026-01-01T00:00:00Z'},
+            {'path': str(foreign), 'kind': 'FOREIGN', 'by': 'user', 'note': '', 'ts': '2026-01-01T00:00:00Z'},
         ], MARKER_FIELDS))
 
         # S1 probes
+        (probe / 'old_probe.json').write_text(json.dumps({'path': str(foreign / 'old')}), encoding='utf-8')
         (probe / 'probe_dl.json').write_text(json.dumps({'path': str(dl), 'action': 'split'}), encoding='utf-8')
         (probe / 'probe_media.json').write_text(json.dumps({'path': str(media), 'action': 'keep'}), encoding='utf-8')
         # S2 & S3 for Downloads
@@ -198,6 +201,7 @@ class ProgressDashboardTests(unittest.TestCase):
         snap = progress.collect_snapshot(self.root)
         serialized = json.dumps(snap, ensure_ascii=False)
         self.assertNotIn('PRIVATE_KEYS_TOP_SECRET', serialized)
+        self.assertNotIn(foreign.name, serialized)
         self.assertEqual(snap['secretCount'], 1)
         self.assertEqual(snap['quarantine']['count'], 2)
         self.assertEqual(snap['quarantine']['dir'], '_待删除')
@@ -205,12 +209,16 @@ class ProgressDashboardTests(unittest.TestCase):
         self.assertEqual(snap['stages']['s1']['done'], 2)
         self.assertEqual(snap['stages']['s2']['units'], 12)
         self.assertEqual(snap['stages']['s3']['groups'], 2)
-        self.assertEqual(snap['stages']['s4']['needCheck'], 1)
+        # A summary-only legacy decision cannot identify which of the two
+        # groups or the whole Media directory received a placement.
+        self.assertEqual(snap['stages']['s4']['needCheck'], 3)
+        self.assertEqual(snap['stages']['s4']['pendingUnits'], 13)
+        self.assertTrue(snap['stages']['s6']['scopeComplete'])
         self.assertTrue(snap['stages']['s4']['uiReady'])
         self.assertEqual(snap['stages']['s5']['moves'], 1)
-        self.assertTrue(snap['stages']['s6']['ok'])
-        self.assertEqual(snap['currentStage'], 'S6')
-        self.assertEqual(snap['nextStep']['id'], 'completed')
+        self.assertFalse(snap['stages']['s6']['ok'])
+        self.assertEqual(snap['currentStage'], 'S4')
+        self.assertEqual(snap['nextStep']['id'], 'review_plan')
 
     def test_live_page_opens_before_scan_and_shares_snapshot_reads(self):
         (self.root / 'Inbox').mkdir()
@@ -351,6 +359,159 @@ class ProgressDashboardTests(unittest.TestCase):
         if (Path.home() / 'Downloads').is_dir():
             expected_dl = f'users/{Path.home().name}/downloads'.casefold()
             self.assertIn(expected_dl, names)
+
+    def test_external_tsv_partial_stop_eof_and_undo_expiration(self):
+        secret = self.root / 'TOP_SECRET_VAULT'
+        secret.mkdir()
+        org = self.root / '_organize'
+        org.mkdir()
+        (org / 'markers.tsv').write_bytes(encode_tsv([
+            {'path': str(secret), 'kind': 'SECRET', 'by': 'user', 'note': 'keys', 'ts': '2026-01-01T00:00:00Z'},
+        ], MARKER_FIELDS))
+        external_dir = self.workspace / 'external-secret-path'
+        external_dir.mkdir()
+        external_tsv = external_dir / 'actions.tsv'
+        a = self.root / 'alpha.txt'
+        b = self.root / 'beta.txt'
+        a.write_text('a', encoding='utf-8')
+        b.write_text('b', encoding='utf-8')
+        external_tsv.write_bytes(encode_tsv([
+            {'op': 'rename', 'src': str(a), 'dst': 'alpha-done.txt', 'reason': 'ext-test'},
+            {'op': 'rename', 'src': str(b), 'dst': 'beta-done.txt', 'reason': 'ext-test'},
+        ], executor.ACTION_FIELDS))
+
+        # 1) Interactive user stop after batch 1 of 2
+        stop_proc = subprocess.run(
+            [sys.executable, '-B', str(PROJECT / 'core' / 'executor.py'), 'apply',
+             '--root', str(self.root), '--actions', str(external_tsv), '--batch-size', '1'],
+            input=b'n\n', capture_output=True,
+        )
+        self.assertEqual(stop_proc.returncode, 0, stop_proc.stdout + stop_proc.stderr)
+        state_file = org / 'apply-state.json'
+        self.assertTrue(state_file.is_file())
+        raw_state = state_file.read_text(encoding='utf-8')
+        for forbidden in ('TOP_SECRET_VAULT', 'external-secret-path', 'actions.tsv', 'alpha.txt', 'beta.txt'):
+            self.assertNotIn(forbidden, raw_state)
+        state_data = json.loads(raw_state)
+        self.assertEqual(state_data['status'], 'stopped')
+        self.assertEqual(state_data['stop_reason'], 'user_stop')
+        self.assertEqual((state_data['planned'], state_data['completed'], state_data['remaining']), (2, 1, 1))
+
+        snap = progress.collect_snapshot(self.root)
+        self.assertEqual(snap['currentStage'], 'S5')
+        self.assertEqual(snap['nextStep']['id'], 'review_partial')
+        self.assertEqual(snap['nextStep']['stopReason'], 'user_stop')
+        self.assertTrue(snap['stages']['s5']['incomplete'])
+        self.assertEqual(snap['applyState']['status'], 'stopped')
+        self.assertNotIn('TOP_SECRET_VAULT', json.dumps(snap, ensure_ascii=False))
+
+        # 2) Undo the partial batch -> persisted state expires cleanly
+        undo_proc = subprocess.run(
+            [sys.executable, '-B', str(PROJECT / 'core' / 'executor.py'), 'undo',
+             '--journal', str(org / 'journal.tsv'), '--last'],
+            capture_output=True,
+        )
+        self.assertEqual(undo_proc.returncode, 0, undo_proc.stdout + undo_proc.stderr)
+        self.assertTrue(a.is_file())
+        snap_after_undo = progress.collect_snapshot(self.root)
+        self.assertIsNone(snap_after_undo['applyState'])
+        self.assertFalse(snap_after_undo['stages']['s5']['incomplete'])
+
+        # 3) Unexpected EOF after batch 1 of 2 -> non-zero exit & S5 review_partial (never S6)
+        eof_proc = subprocess.run(
+            [sys.executable, '-B', str(PROJECT / 'core' / 'executor.py'), 'apply',
+             '--root', str(self.root), '--actions', str(external_tsv), '--batch-size', '1'],
+            input=b'', capture_output=True,
+        )
+        self.assertNotEqual(eof_proc.returncode, 0)
+        snap_eof = progress.collect_snapshot(self.root)
+        self.assertEqual(snap_eof['currentStage'], 'S5')
+        self.assertEqual(snap_eof['nextStep']['id'], 'review_partial')
+        self.assertEqual(snap_eof['nextStep']['stopReason'], 'eof')
+        self.assertEqual(snap_eof['applyState']['status'], 'eof')
+        self.assertTrue((self.root / 'alpha-done.txt').is_file())
+        self.assertTrue(b.is_file())
+
+    def test_abandoned_running_state_uses_lock_and_expires_on_newer_run(self):
+        import apply_state
+
+        journal = executor.Journal(self.root)
+        with journal.locked():
+            seq = journal.append('run-crashed', 'move', str(self.root / 'a'), str(self.root / 'b'),
+                                 json.dumps({'tx': 'c' * 32, 'effect': 'move'}), 'done')
+        record = apply_state.build_record(
+            root_id=executor.directory_identity(self.root),
+            run_id='run-crashed',
+            source_kind='actions',
+            tracked_plan=False,
+            status='running',
+            planned=3,
+            completed=1,
+            blocked=0,
+            batch_size=50,
+            journal_seq_before=0,
+            journal_seq_last=seq,
+        )
+        apply_state.write_state(journal.state_dir, record, executor.write_artifact)
+
+        # Lock not held -> abandoned running batch is treated as interrupted, never S6
+        snap_abandoned = progress.collect_snapshot(self.root)
+        self.assertEqual(snap_abandoned['currentStage'], 'S5')
+        self.assertEqual(snap_abandoned['nextStep']['id'], 'review_partial')
+        self.assertEqual(snap_abandoned['applyState']['status'], 'interrupted')
+        self.assertTrue(snap_abandoned['applyState']['staleRunning'])
+
+        # Lock held -> actively running
+        with patch.object(apply_state, 'is_executor_locked', return_value=True):
+            snap_running = progress.collect_snapshot(self.root)
+        self.assertEqual(snap_running['currentStage'], 'S5')
+        self.assertEqual(snap_running['nextStep']['id'], 'check_execution')
+        self.assertEqual(snap_running['applyState']['status'], 'running')
+
+        # Newer forward run in journal supersedes stale state
+        with journal.locked():
+            journal.append('run-newer', 'move', str(self.root / 'c'), str(self.root / 'd'),
+                           json.dumps({'tx': 'd' * 32, 'effect': 'move'}), 'done')
+        snap_superseded = progress.collect_snapshot(self.root)
+        self.assertIsNone(snap_superseded['applyState'])
+
+    def test_directory_enumeration_failure_never_reports_s6(self):
+        (self.root / 'Docs').mkdir()
+        # Without done rows: must report scan_error, never no_data/no_changes
+        with patch.object(progress.os, 'scandir', side_effect=PermissionError('denied')):
+            snap_idle = progress.collect_snapshot(self.root)
+        self.assertTrue(snap_idle['scan']['error'])
+        self.assertTrue(snap_idle['stages']['s6']['scanError'])
+        self.assertFalse(snap_idle['stages']['s6']['ok'])
+        self.assertEqual(snap_idle['nextStep']['id'], 'scan_error')
+
+        # With done rows: must NOT falsely report S6/completed
+        journal = executor.Journal(self.root)
+        with journal.locked():
+            journal.append('run-1', 'move', str(self.root / 'a'), str(self.root / 'b'),
+                           json.dumps({'tx': 'e' * 32, 'effect': 'move'}), 'done')
+        with patch.object(progress.os, 'scandir', side_effect=PermissionError('denied')):
+            snap_done = progress.collect_snapshot(self.root)
+        self.assertTrue(snap_done['scan']['error'])
+        self.assertTrue(snap_done['stages']['s6']['scanError'])
+        self.assertFalse(snap_done['stages']['s6']['ok'])
+        self.assertEqual(snap_done['currentStage'], 'S5')
+        self.assertEqual(snap_done['nextStep']['id'], 'scan_error')
+        html = progress.render_page({'lang': 'en', 'live': False}, snap_done).decode('utf-8')
+        self.assertIn('Directory scan failed', html)
+
+        # Probe directory enumeration failure must also prevent S6/completed
+        probe_dir = self.root / '_organize' / 'probe'
+        probe_dir.mkdir(parents=True, exist_ok=True)
+        # Simulate access being lost after the initial protection check.
+        protection = executor.Journal(self.root).protection(include_skips=True)
+        with patch.object(executor.Journal, 'protection', return_value=protection), \
+                patch.object(Path, 'iterdir', side_effect=PermissionError('probe denied')):
+            snap_probe_err = progress.collect_snapshot(self.root)
+        self.assertGreater(snap_probe_err['probeErrors'], 0)
+        self.assertFalse(snap_probe_err['stages']['s6']['ok'])
+        self.assertEqual(snap_probe_err['currentStage'], 'S5')
+        self.assertNotEqual(snap_probe_err['nextStep']['id'], 'completed')
 
 
 if __name__ == '__main__':

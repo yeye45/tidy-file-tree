@@ -1023,5 +1023,79 @@ class TestSuggestNotAllKeep(unittest.TestCase):
             D.CATEGORY_NODE_NAMES = saved_nodes
 
 
+class TestSavedDecisionReuse(unittest.TestCase):
+    """有效 AI 判断跨批次复用，证据变化时失效标 stale。"""
+
+    def test_incremental_answers_reuse_valid_judgement_and_invalidate_only_changed_group(self):
+        with tempfile.TemporaryDirectory(prefix=".organizer-test-", dir=HERE.parent) as tmp:
+            base = Path(tmp)
+            root = base / "root"
+            state = root / "_organize"
+            probe = state / "probe"
+            node = root / "Incoming"
+            alpha = node / "AlphaPack"
+            beta = node / "BetaPack"
+            for folder in (probe, alpha, beta):
+                folder.mkdir(parents=True)
+            (alpha / "setup_a.exe").write_text("alpha", encoding="utf-8")
+            (beta / "setup_b.exe").write_text("beta", encoding="utf-8")
+            (probe / "group_incoming.json").write_text(json.dumps({
+                "path": str(node),
+                "groups": [
+                    {"name": "x1A batch", "units": [str(alpha)]},
+                    {"name": "x2B batch", "units": [str(beta)]},
+                ],
+            }), encoding="utf-8")
+
+            command = [sys.executable, "-B", str(HERE.parent / "tidy_file_tree.py"), "decisions", str(root)]
+            env = dict(os.environ, LOCALAPPDATA=str(base / "local"),
+                       XDG_STATE_HOME=str(base / "state"), PYTHONIOENCODING="utf-8")
+
+            def run(*args):
+                return subprocess.run(command + list(args), env=env, capture_output=True, encoding="utf-8")
+
+            initial = run("--need-ai")
+            self.assertEqual(initial.returncode, 1, initial.stderr)
+            questions = {q["group"]: q for q in json.loads(initial.stdout)["questions"]}
+            self.assertEqual(set(questions), {"x1A batch", "x2B batch"})
+
+            def make_answer(q, label):
+                return {
+                    "nodeId": q["nodeId"],
+                    "groupId": q["groupId"],
+                    "observationId": q["observationId"],
+                    "category": "software_installer",
+                    "label": label,
+                    "hypothesis": "installer bundle",
+                    "verification": {"method": "checked files", "findings": "exe"},
+                    "confirmation": {"holds": True, "confidence": "high", "why": "confirmed"},
+                }
+
+            answers_file = base / "answers.json"
+            answers_file.write_text(json.dumps({"answers": [make_answer(questions["x1A batch"], "AlphaApps")]}),
+                                    encoding="utf-8")
+            self.assertEqual(run("--answers", str(answers_file)).returncode, 0)
+
+            remaining = run("--need-ai")
+            self.assertEqual(remaining.returncode, 1, remaining.stderr)
+            rem_questions = json.loads(remaining.stdout)["questions"]
+            self.assertEqual([q["group"] for q in rem_questions], ["x2B batch"])
+
+            answers_file.write_text(json.dumps({"answers": [make_answer(rem_questions[0], "BetaApps")]}),
+                                    encoding="utf-8")
+            self.assertEqual(run("--answers", str(answers_file)).returncode, 0)
+
+            done = run("--need-ai")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(json.loads(done.stdout)["questions"], [])
+
+            (alpha / "setup_a.exe").write_text("alpha mutated", encoding="utf-8")
+            stale = run("--need-ai")
+            self.assertEqual(stale.returncode, 1, stale.stderr)
+            stale_questions = json.loads(stale.stdout)["questions"]
+            self.assertEqual([q["group"] for q in stale_questions], ["x1A batch"])
+            self.assertEqual(stale_questions[0]["status"], "stale")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

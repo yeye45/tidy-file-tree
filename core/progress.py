@@ -5,14 +5,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+from report_nav import with_navigation
 import secrets
 from threading import Lock
 import threading
 import time
 import webbrowser
 
-from coverage import SKIP_NAMES, grouping_coverage, unit_count, valid_action
-from executor import (ACTION_FIELDS, PLAN_REVIEW_FORMAT, TRACKED_PLANS, WORKBENCH_PLAN, Journal, apply,
+import apply_state
+import decisions
+from coverage import SKIP_NAMES, grouping_coverage, unit_count, valid_action, unlisted_children, scope_index
+from executor import (ACTION_FIELDS, PLAN_REVIEW_FORMAT, TRACKED_PLANS, WORKBENCH_PLAN, Journal, ReferenceIndex, apply,
                       actions_digest, active_events, artifact_has_signature,
                       check_artifact_path, completed, cross_scopes, digest, directory_identity, guard, meta,
                       plan_review_path, read_journal, receipt_path, rename_target, write_artifact)
@@ -121,7 +124,9 @@ def _submit_workbench(journal, rows, probe=None):
         raise SafetyError('动作表为空')
     root = journal.root
     with journal.locked(prepare=False):
-        protection = journal.protection(include_skips=True, probe=Path(probe) if probe else None)
+        references = ReferenceIndex()
+        protection = journal.protection(include_skips=True, probe=Path(probe) if probe else None, references=references)
+        references.boundaries(root)
         guard(root, root, protection, allow_root=True)
         if journal.unresolved():
             raise SafetyError('有未完成事务')
@@ -135,6 +140,7 @@ def _submit_workbench(journal, rows, probe=None):
                     or (op == 'move' and not os.path.isabs(target))):
                 raise SafetyError('实时工作台只接收整理根内的移动和改名')
             guard(source, root, protection)
+            references.check_unit(source)
             if block_kind(source, protection.markers, descendants=True):
                 raise SafetyError('来源含有受保护路径')
             if op == 'move':
@@ -213,10 +219,10 @@ def collect_snapshot(root, probe_override=None):
         marker_error = True
         raise SafetyError(f'无法读取保护标记，进度扫描已停止：{exc}') from exc
 
-    secret_markers = [m for m in markers if m['kind'] == 'SECRET']
+    hidden_markers = [m for m in markers if m['kind'] in ('SECRET', 'FOREIGN')]
     if block_kind(root_path, markers):
         raise SafetyError('整理根目录命中凭据保护标记')
-    secret_count = len(secret_markers)
+    secret_count = sum(m['kind'] == 'SECRET' for m in hidden_markers)
 
     recent = []
 
@@ -251,15 +257,16 @@ def collect_snapshot(root, probe_override=None):
     expected = {}
     protected_skipped = 0
     node_scan_truncated = False
+    scan_error = False
     is_sys = is_system_root(root_path)
 
     def _register_dir(dir_path):
-        nonlocal protected_skipped
+        nonlocal protected_skipped, scan_error
         try:
             if is_reparse(dir_path):
                 protected_skipped += 1
                 return
-            if block_kind(dir_path, secret_markers):
+            if block_kind(dir_path, hidden_markers):
                 return
             if (not nested_policy_verdict(dir_path, protection.nested_rules, allow_container=True)[0]
                     or is_sys and (is_system_attr(dir_path) or not nested_verdict(dir_path,
@@ -277,7 +284,10 @@ def collect_snapshot(root, probe_override=None):
                 return
             norm = normal(dir_path)
             mk = block_kind(norm, markers)
-        except (OSError, SafetyError):
+        except OSError:
+            scan_error = True
+            return
+        except SafetyError:
             protected_skipped += 1
             return
         if mk:
@@ -299,12 +309,14 @@ def collect_snapshot(root, probe_override=None):
                     node_scan_truncated = True
                     break
                 lname = entry.name.casefold()
-                if lname in SKIP_NAMES:
+                if lname in SKIP_NAMES or block_kind(entry.path, hidden_markers):
                     continue
                 if is_reparse(entry.path):
                     protected_skipped += 1
                     continue
                 if not entry.is_dir(follow_symlinks=False):
+                    if entry.is_file(follow_symlinks=False):
+                        _register_dir(entry.path)
                     continue
                 # On system drive root (e.g. C:\), traverse through C:\Users into the active
                 # user's KnownFolders (Desktop/Documents/Downloads/Pictures/Music/Videos)
@@ -314,7 +326,8 @@ def collect_snapshot(root, probe_override=None):
                         home = Path(normal(Path.home()))
                     except (OSError, ValueError):
                         home = None
-                    if home and home.is_dir() and within(home, entry.path, inclusive=False):
+                    if (home and not block_kind(home, hidden_markers)
+                            and home.is_dir() and within(home, entry.path, inclusive=False)):
                         try:
                             with os.scandir(home) as hit:
                                 for sub in hit:
@@ -332,7 +345,7 @@ def collect_snapshot(root, probe_override=None):
                                     if cdir.is_dir() and not is_reparse(cdir):
                                         _register_dir(str(cdir))
                         except OSError:
-                            pass
+                            scan_error = True
                     continue
                 if is_sys and is_user_profile_root(entry.path):
                     try:
@@ -347,20 +360,28 @@ def collect_snapshot(root, probe_override=None):
                                             and sub.is_dir(follow_symlinks=False)):
                                         _register_dir(sub.path)
                         except OSError:
-                            pass
+                            scan_error = True
                     continue
                 _register_dir(entry.path)
     except OSError:
-        pass
+        scan_error = True
 
     # ── S1 / S2 / S3: probe/*.json ──
     probes, units, groups = {}, {}, {}
+    stages = decisions.StageRecords()
+    sub_containers = set()
     probe_errors = 0
-    if probe_dir.is_dir():
+    try:
+        has_probe_dir = probe_dir.is_dir()
+    except OSError:
+        has_probe_dir = False
+        probe_errors += 1
+    if has_probe_dir:
         try:
             assert_no_links(probe_dir)
-            for file in sorted(probe_dir.glob('*.json')):
-                if file.name.startswith('dup_'):
+            # Path.glob may silently suppress an I/O error and imply full coverage.
+            for file in sorted(p for p in probe_dir.iterdir() if p.match('*.json')):
+                if file.name.startswith('dup_') or block_kind(file, markers):
                     continue
                 obj = _safe_read_json(file)
                 if not obj or not isinstance(obj.get('path'), str):
@@ -374,7 +395,7 @@ def collect_snapshot(root, probe_override=None):
                     continue
                 if not within(norm, root_path, inclusive=False):
                     continue
-                if (block_kind(norm, secret_markers, descendants=True)
+                if (block_kind(norm, hidden_markers)
                         or not nested_policy_verdict(norm, protection.nested_rules, allow_container=True)[0]):
                     continue
                 k = key(norm)
@@ -385,6 +406,8 @@ def collect_snapshot(root, probe_override=None):
                         'protected': block_kind(norm, markers),
                         'derived': True, 'enter_child': False,
                     }
+                dest = units if file.name.startswith('units_') else groups if file.name.startswith('group_') else probes
+                stages.observe(dest, k)
                 if file.name.startswith('units_'):
                     try:
                         total_u = unit_count(obj.get('total_units'))
@@ -402,8 +425,9 @@ def collect_snapshot(root, probe_override=None):
                         if isinstance(cval, str) and cval:
                             try:
                                 cnorm = normal(cval if os.path.isabs(cval) else os.path.join(norm, cval))
-                                if within(cnorm, root_path, inclusive=False) and not block_kind(cnorm, secret_markers, descendants=True):
+                                if within(cnorm, root_path, inclusive=False) and not block_kind(cnorm, hidden_markers, descendants=True):
                                     ck = key(cnorm)
+                                    sub_containers.add(ck)
                                     expected.setdefault(ck, {
                                         'path': cnorm, 'name': _rel_label(cnorm, root_path),
                                         'protected': block_kind(cnorm, markers),
@@ -424,7 +448,7 @@ def collect_snapshot(root, probe_override=None):
                         probe_errors += 1
                         continue
                     probes[k] = {
-                        'action': action,
+                        'action': action, 'record': obj,
                         'confidence': str(obj.get('confidence') or ''),
                         'mtime': mtime,
                     }
@@ -439,7 +463,7 @@ def collect_snapshot(root, probe_override=None):
                             if isinstance(cval, str) and cval:
                                 try:
                                     cnorm = normal(cval if os.path.isabs(cval) else os.path.join(norm, cval))
-                                    if within(cnorm, root_path, inclusive=False) and not block_kind(cnorm, secret_markers, descendants=True):
+                                    if within(cnorm, root_path, inclusive=False) and not block_kind(cnorm, hidden_markers, descendants=True):
                                         ck = key(cnorm)
                                         item = expected.setdefault(ck, {
                                             'path': cnorm, 'name': _rel_label(cnorm, root_path),
@@ -450,7 +474,37 @@ def collect_snapshot(root, probe_override=None):
                                 except (OSError, ValueError):
                                     pass
         except (OSError, ValueError):
-            pass
+            probe_errors += 1
+
+    stages.discard_conflicts(probes, units, groups)
+    probe_errors += len(stages.conflicts)
+
+    def records(mapping):
+        return {k: item['record'] for k, item in mapping.items() if not expected[k]['protected']}
+
+    locations = {k: info['path'] for k, info in expected.items()}
+    p_records, u_records, g_records = map(records, (probes, units, groups))
+    index = scope_index(root_path, locations, p_records, u_records, g_records, protection)
+    for k, info in list(expected.items()):
+        if info['protected'] or (k not in p_records and k not in sub_containers and k not in units):
+            continue
+        action = p_records.get(k, {}).get('action')
+        if action and action not in ('split', 'enter'):
+            continue
+        try:
+            for idx, child in enumerate(unlisted_children(root_path, info['path'], u_records.get(k, {}), protection)):
+                if idx >= NODE_SCAN_LIMIT:
+                    node_scan_truncated = True
+                    break
+                ck = key(child)
+                expected.setdefault(ck, dict(path=child, name=_rel_label(child, root_path),
+                                             protected=None, derived=True, enter_child=True))
+                if ck not in sub_containers or action == 'enter':
+                    expected[ck]['enter_child'] = True
+                if not action and k not in units:
+                    info['enter_child'] = True
+        except (OSError, ValueError):
+            scan_error = True
 
     # Assemble per-node status & S1/S2/S3/S6 counters
     node_rows = []
@@ -462,6 +516,7 @@ def collect_snapshot(root, probe_override=None):
     missing_nodes = 0
     unverified_nodes = 0
 
+    rows_by_path = {}
     for k, info in sorted(expected.items(), key=lambda pair: pair[1]['name'].casefold()):
         if info['protected']:
             node_rows.append({
@@ -500,22 +555,23 @@ def collect_snapshot(root, probe_override=None):
             s2_expected += 1
             if u_info:
                 s2_done += 1
+        local = index.local.get(info['path'])
         needs_s3 = u_info is not None
         if needs_s3:
             s3_expected += 1
-            if g_info:
+            if local is not None:
                 s3_done += 1
 
-        node_missing = []
+        node_missing = ['S2'] if index.errors.get(k) or u_records.get(k, {}).get('uncertain') else []
         if needs_s1 and not p_info:
             node_missing.append('S1')
         if needs_s2 and not u_info:
             node_missing.append('S2')
-        if needs_s3 and not g_info:
+        if needs_s3 and local is None:
             node_missing.append('S3')
-        if u_info and g_info:
+        if u_info and local is not None:
             try:
-                gaps, unverified = grouping_coverage(info['path'], u_info['record'], g_info['record'], markers,
+                gaps, unverified = grouping_coverage(info['path'], u_info['record'], local, markers,
                                                     root=root_path, nested_rules=protection.nested_rules)
                 if gaps:
                     node_missing.append('S3')
@@ -526,7 +582,7 @@ def collect_snapshot(root, probe_override=None):
         if node_missing:
             missing_nodes += 1
 
-        if g_info:
+        if local is not None and 'S3' not in node_missing:
             stage = 's3_done'
         elif u_info:
             stage = 's2_done'
@@ -544,6 +600,8 @@ def collect_snapshot(root, probe_override=None):
             'missing': node_missing,
             'updatedAt': updated,
         })
+
+        rows_by_path[k] = node_rows[-1]
 
     # ── S4: decisions.json, plan.tsv, ui.html ──
     decisions_path = state_dir / 'decisions.json'
@@ -567,7 +625,83 @@ def collect_snapshot(root, probe_override=None):
     if not isinstance(ai_questions, list):
         invalid_artifacts.append('decisions.aiQuestions')
         ai_questions = []
-    ai_answered = sum(1 for q in ai_questions if isinstance(q, dict) and q.get('aiJudgement'))
+    ai_answered = sum(1 for q in ai_questions if isinstance(q, dict) and q.get('aiJudgement')
+                      and q.get('status', 'confirmed') == 'confirmed')
+    # A count cannot identify which units were reviewed or whether their evidence changed.
+    recorded = {}
+    for node in (decisions_obj or {}).get('nodes') or []:
+        if not isinstance(node, dict) or not isinstance(node.get('groups'), list):
+            continue
+        for group in node['groups']:
+            if (isinstance(group, dict) and isinstance(group.get('id'), str)
+                    and isinstance(node.get('id'), str) and isinstance(group.get('suggest'), dict)):
+                recorded[node['id'], group['id']] = group
+    pending_units = pending_groups = user_pending = 0
+    policy_current = False
+    if recorded:
+        try:
+            state = decisions.new_decision_rules()
+            decisions._boot_rules(root_path, decision_rules=state, quiet=True)
+            mapping, setup = decisions.load_policy_mapping(root_path)
+            if mapping:
+                decisions.apply_policy_mapping(mapping, decision_rules=state)
+            policy_current = (decisions.DecisionContext([], state, setup, protection).policy
+                              == decisions_obj.get('policyId'))
+        except (OSError, ValueError):
+            invalid_artifacts.append('decisions.policy')
+
+    def permitted(path):
+        try:
+            guard(path, root_path, protection, allow_container=True)
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def named(mapping):
+        return {locations[k]: item for k, item in mapping.items()}
+    # Count physical units once, even when their placement group spans several folders.
+    # Retain the artifact counters below for diagnostics and legacy reports.
+    rounds = dict(units=len(index.by_id), whole=0, groups=0, verified=0, pending=0, renameChoices=0,
+                  conflict=0, boundary=0, stale=0, user=0)
+    for unit in index.by_id.values():
+        rounds['whole'] += int(unit['kind'] == 'whole')
+        row = rows_by_path.get(key(unit['node']))
+        if row is not None:
+            row['unitCount'] = row.get('unitCount', 0) + 1
+    for node in decisions.build_nodes(root_path, named(p_records), named(u_records), named(g_records),
+                                      protection, index=index):
+        # A rename and the placement of its contents are independent review cards.
+        if node.get('action') == 'rename' and not node['withheld']:
+            rounds['renameChoices'] += 1
+        for group in node['groups']:
+            old = recorded.get((node['id'], group['id']), {})
+            matches = (policy_current and old.get('unitVersion') == group['unitVersion']
+                       and old.get('fingerprint') == group['fingerprint']
+                       and old.get('why') == group.get('why') and old.get('relation') == group.get('relation')
+                       and old.get('keep_together') == group.get('keep_together'))
+            choice = decisions.placement_review(group['name'], keep_together=group.get('keep_together'),
+                                                member_paths=decisions.group_paths(group))
+            status = decisions.placement_status(
+                group, old if matches else {}, user_choice=bool(choice and choice.get('userDecision')),
+                current=matches and decisions.observation_is_current(old, root_path, permitted))
+            if old and not matches and status == 'pending':
+                status = 'stale'
+            rounds['groups'] += 1
+            rounds[status] += 1
+            if status == 'user':
+                user_pending += 1
+            if status != 'verified':
+                pending_units += len(group['unitIds']) or 1
+                pending_groups += 1
+            owners = {key(item['node']) for item in group['roundOne']} or {key(node['path'])}
+            for owner in owners:
+                row = rows_by_path.get(owner)
+                if row is not None:
+                    row['groupCount'] = row.get('groupCount', 0) + 1
+                    if status not in row.setdefault('statuses', []):
+                        row['statuses'].append(status)
+    dec_counts['needCheck'] = max(dec_counts['needCheck'], pending_groups)
+    dec_counts['total'] = max(dec_counts['total'], pending_groups)
     plan_path = max((state_dir / name for name in TRACKED_PLANS),
                     key=lambda path: _iso_mtime(path) or '')
     plan_count = _count_tsv_rows(plan_path) if plan_path.is_file() else 0
@@ -591,6 +725,13 @@ def collect_snapshot(root, probe_override=None):
     done_rows = completed(journal_rows)
     plan_review = _plan_review(journal, plan_path, done_rows) if plan_count else None
     active_seqs = active_events(journal_rows)
+    apply_exec = None
+    try:
+        apply_exec = apply_state.read_and_evaluate(
+            state_dir, directory_identity(root_path), journal_rows, done_rows, active_seqs
+        )
+    except (OSError, ValueError):
+        apply_exec = None
     external_markers = {}
 
     def visible_event(row):
@@ -651,27 +792,10 @@ def collect_snapshot(root, probe_override=None):
 
     # Determine current stage without falsely jumping to S4 on an empty decisions.json
     s4_has_work = bool(
-        dec_counts['total'] > 0
+        pending_units or dec_counts['total'] > 0
         or plan_count > 0
         or (ui_ready and s1_done > 0)
     )
-    if unresolved_count or unresolved_error:
-        current_stage = 'S5'
-    elif done_rows:
-        current_stage = 'S6' if (missing_nodes == 0 and unverified_nodes == 0 and probe_errors == 0
-                                 and unresolved_count == 0 and not node_scan_truncated) else 'S5'
-    elif s4_has_work:
-        current_stage = 'S4'
-    elif s3_expected > s3_done or s3_done > 0:
-        current_stage = 'S3'
-    elif s2_expected > s2_done or s2_done > 0:
-        current_stage = 'S2'
-    elif s1_done > 0 or (s0_done and s1_expected > 0):
-        current_stage = 'S1'
-    elif s0_done:
-        current_stage = 'S0'
-    else:
-        current_stage = 'idle'
 
     # A next step is derived from artifacts and counters, never from UI hints alone.
     # `actor` tells the client whether this is automatic work, a human decision, or
@@ -688,19 +812,97 @@ def collect_snapshot(root, probe_override=None):
                       and not dec_counts['move'] and not dec_counts['new'] and not dec_counts['needCheck'])
     latest_review = max((_iso_mtime(file) or '' for file in (decisions_path, ui_path)), default='')
     review_current = s4_has_work and (not last_execution or latest_review > last_execution)
-    if unresolved_error:
+
+    apply_status = apply_exec['status'] if apply_exec else None
+    apply_running = apply_status == 'running'
+    apply_incomplete = apply_status in apply_state.INCOMPLETE_STATUSES
+    apply_blocked = apply_status == 'blocked'
+    apply_ts = (apply_exec.get('finishedAt') or apply_exec.get('updatedAt') or '') if apply_exec else ''
+    review_file = plan_review_path(journal, plan_path) if plan_count else None
+    review_mtime = _iso_mtime(review_file) if review_file and review_file.is_file() else ''
+    plan_newer_than_apply = bool(
+        not apply_running
+        and apply_exec
+        and (
+            (has_plan and (action_mtime or '') > apply_ts)
+            or (review_status in ('previewed', 'blocked', 'draft', 'no_changes')
+                and (review_mtime or '') > apply_ts)
+        )
+    )
+    active_apply_incomplete = bool(apply_incomplete and not plan_newer_than_apply)
+    active_apply_blocked = bool(apply_blocked and not plan_newer_than_apply)
+
+    if unresolved_count or unresolved_error or journal_error or apply_running or active_apply_incomplete:
+        current_stage = 'S5'
+    elif done_rows:
+        current_stage = 'S6' if (missing_nodes == 0 and unverified_nodes == 0 and probe_errors == 0
+                                 and unresolved_count == 0 and not node_scan_truncated and not scan_error
+                                 and not pending_units and not active_apply_blocked) else 'S5'
+    elif s4_has_work:
+        current_stage = 'S4'
+    elif s3_expected > s3_done or s3_done > 0:
+        current_stage = 'S3'
+    elif s2_expected > s2_done or s2_done > 0:
+        current_stage = 'S2'
+    elif s1_done > 0 or (s0_done and s1_expected > 0):
+        current_stage = 'S1'
+    elif s0_done:
+        current_stage = 'S0'
+    else:
+        current_stage = 'idle'
+
+    if unresolved_error or journal_error:
         next_step = {'id': 'recovery_state_unreadable', 'actor': 'user',
                      'title': '恢复状态无法读取', 'reason': '事务恢复清单读取失败；执行前需要检查状态。'}
     elif unresolved_count:
         next_step = {'id': 'recover_transactions', 'actor': 'auto', 'count': unresolved_count,
                      'title': '核对未完成事务', 'reason': '确认是否仍在执行，已中断的授权操作才进入恢复。'}
+    elif apply_running:
+        next_step = {'id': 'check_execution', 'actor': 'auto',
+                     'count': apply_exec['planned'], 'done': apply_exec['completed'],
+                     'remaining': apply_exec['remaining']}
+        current_stage = 'S5'
     elif review_status == 'executing':
-        next_step = {'id': 'check_execution', 'actor': 'auto', 'count': plan_review['count']}
+        if active_apply_incomplete:
+            next_step = {'id': 'review_partial', 'actor': 'user',
+                         'count': apply_exec['planned'], 'done': apply_exec['completed'],
+                         'remaining': apply_exec['remaining'], 'blocked': apply_exec['blocked'],
+                         'status': apply_exec['status'], 'stopReason': apply_exec['stopReason']}
+        else:
+            next_step = {'id': 'check_execution', 'actor': 'auto', 'count': plan_review['count']}
         current_stage = 'S5'
     elif review_status == 'partial':
         next_step = {'id': 'review_partial', 'actor': 'user',
                      'count': plan_review['count'], 'done': plan_review['done']}
+        if active_apply_incomplete and apply_exec.get('trackedPlan'):
+            next_step.update({
+                'remaining': apply_exec['remaining'],
+                'blocked': apply_exec['blocked'],
+                'status': apply_exec['status'],
+                'stopReason': apply_exec['stopReason'],
+            })
         current_stage = 'S5'
+    elif active_apply_incomplete:
+        next_step = {'id': 'review_partial', 'actor': 'user',
+                     'count': apply_exec['planned'], 'done': apply_exec['completed'],
+                     'remaining': apply_exec['remaining'], 'blocked': apply_exec['blocked'],
+                     'status': apply_exec['status'], 'stopReason': apply_exec['stopReason']}
+        current_stage = 'S5'
+    elif scan_error:
+        next_step = {'id': 'scan_error', 'actor': 'user',
+                     'title': '目录扫描失败',
+                     'reason': '目录枚举失败，当前覆盖结果不完整；请检查目录权限或磁盘状态后重试。'}
+    elif (not has_plan and (s4_has_work or review_status == 'no_changes')
+          and (missing_nodes or unverified_nodes or probe_errors or node_scan_truncated)):
+        next_step = {'id': 'complete_coverage', 'actor': 'auto',
+                     'count': missing_nodes + unverified_nodes + probe_errors,
+                     'title': '补齐范围与单元核对', 'reason': '仍有未调查、未核对或冲突的对象。'}
+        current_stage = 'S1' if s1_expected > s1_done else 'S2'
+    elif pending_units and (not has_plan or review_status == 'no_changes'
+                            or (review_status == 'previewed' and not plan_review['count'])):
+        next_step = {'id': 'review_plan' if ui_ready else 'prepare_review',
+                     'actor': 'user' if ui_ready else 'auto', 'count': pending_units}
+        current_stage = 'S4'
     elif review_status == 'no_changes' or (review_status == 'previewed' and not plan_review['count']):
         next_step = {'id': 'no_changes', 'actor': 'none', 'count': 0}
         current_stage = 'S4'
@@ -710,6 +912,9 @@ def collect_snapshot(root, probe_override=None):
     elif review_status == 'blocked':
         next_step = {'id': 'review_blocked', 'actor': 'user', 'count': plan_review['count']}
         current_stage = 'S4'
+    elif active_apply_blocked:
+        next_step = {'id': 'review_blocked', 'actor': 'user', 'count': apply_exec['blocked']}
+        current_stage = 'S5' if done_rows else 'S4'
     elif has_plan or review_status == 'draft':
         next_step = {'id': 'preview_plan', 'actor': 'auto', 'count': plan_count}
         current_stage = 'S4'
@@ -771,6 +976,7 @@ def collect_snapshot(root, probe_override=None):
         'currentStage': current_stage,
         'nextStep': next_step,
         'planReview': plan_review,
+        'applyState': apply_exec,
         'recentlyActive': recently_active,
         'latestEventAt': latest_ts,
         'markerError': marker_error,
@@ -778,6 +984,7 @@ def collect_snapshot(root, probe_override=None):
         'protectedSkipped': protected_skipped,
         'secretCount': secret_count,
         'quarantine': quarantine,
+        'rounds': rounds,
         'stages': {
             's0': {
                 'done': s0_done,
@@ -792,6 +999,9 @@ def collect_snapshot(root, probe_override=None):
                 'ready': s4_has_work,
                 'totalGroups': dec_counts['total'],
                 'needCheck': dec_counts['needCheck'],
+                'pendingUnits': pending_units,
+                'userPending': user_pending,
+                'placementComplete': not pending_units and not probe_errors and bool(recorded),
                 'move': dec_counts['move'],
                 'keep': dec_counts['keep'],
                 'newDirs': dec_counts['new'],
@@ -812,18 +1022,28 @@ def collect_snapshot(root, probe_override=None):
                 'unresolved': unresolved_count,
                 'recoveryError': unresolved_error,
                 'historyReady': history_ready,
+                'applyStatus': apply_status,
+                'planned': apply_exec['planned'] if apply_exec else None,
+                'completed': apply_exec['completed'] if apply_exec else None,
+                'remaining': apply_exec['remaining'] if apply_exec else None,
+                'blocked': apply_exec['blocked'] if apply_exec else None,
+                'incomplete': active_apply_incomplete,
             },
             's6': {
+                'scopeComplete': bool(s1_expected and not (missing_nodes or unverified_nodes or probe_errors or node_scan_truncated or scan_error)),
                 'covered': max(0, s1_expected - missing_nodes - unverified_nodes),
                 'total': s1_expected,
                 'missing': missing_nodes,
                 'unverified': unverified_nodes,
                 'truncated': node_scan_truncated,
-                'ok': s1_expected > 0 and missing_nodes == 0 and unverified_nodes == 0
-                      and probe_errors == 0 and not node_scan_truncated,
+                'scanError': scan_error,
+                'ok': s1_expected > 0 and missing_nodes == 0 and unverified_nodes == 0 and not pending_units
+                      and probe_errors == 0 and not node_scan_truncated and not scan_error
+                      and not (unresolved_count or unresolved_error or active_apply_incomplete
+                               or active_apply_blocked or apply_running or journal_error),
             },
         },
-        'scan': {'truncated': node_scan_truncated, 'limit': NODE_SCAN_LIMIT},
+        'scan': {'truncated': node_scan_truncated, 'limit': NODE_SCAN_LIMIT, 'error': scan_error},
         'artifacts': {
             'policy': str(policy_path) if policy_path.is_file() else None,
             'decisions': str(decisions_path) if decisions_path.is_file() else None,
@@ -838,7 +1058,7 @@ def collect_snapshot(root, probe_override=None):
 
 
 def render_page(config, initial_snapshot=None):
-    template = TEMPLATE.read_text(encoding='utf-8')
+    template = with_navigation(TEMPLATE.read_text(encoding='utf-8'), 'overview' if config.get('live') else None)
     cfg_json = json.dumps(config, ensure_ascii=True).replace('<', r'\u003c')
     snap_json = json.dumps(initial_snapshot, ensure_ascii=False).replace('<', r'\u003c') if initial_snapshot is not None else 'null'
     page = template.replace('__PROGRESS_CONFIG__', cfg_json).replace('__PROGRESS_SNAPSHOT__', snap_json)
@@ -948,6 +1168,26 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
         def do_GET(self):
             if self.headers.get('Host') != f'127.0.0.1:{self.server.server_port}':
                 self.send_error(400)
+                return
+            if self.path in (page_path + 'history', page_path + 'history?lang=en', page_path + 'history?lang=zh-CN'):
+                from history import collect_history, render_document
+                try:
+                    protection = journal.protection(inherit_cache_cleanup=True, include_skips=True,
+                                                    probe=Path(probe) if probe else journal.state_dir / 'probe')
+                    report = collect_history(journal, protection)
+                    locale = self.path.split('?lang=')[-1] if '?' in self.path else lang
+                    body = render_document(report, locale, workspace=True).encode('utf-8')
+                except (OSError, ValueError):
+                    self.send_error(400, 'Could not read history')
+                    return
+                self._send_security_headers('text/html', len(body))
+                self.wfile.write(body)
+                return
+            if self.path in (page_path + '?lang=en', page_path + '?lang=zh-CN'):
+                locale = self.path.split('?lang=')[-1]
+                body = render_page({'lang': locale, 'live': True, 'intervalMs': int(interval * 1000)})
+                self._send_security_headers('text/html', len(body))
+                self.wfile.write(body)
                 return
             if self.path == page_path:
                 self._send_security_headers('text/html', len(page))

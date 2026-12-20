@@ -1,5 +1,7 @@
 """Shared lexical path, marker and reparse rules (Python 3.9+)."""
 import csv
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
 import io
@@ -251,10 +253,10 @@ def env_referenced_paths():
 
 
 def _key_within(p_key, root_key, inclusive=True):
-    try:
-        return os.path.commonpath([p_key, root_key]) == root_key and (inclusive or p_key != root_key)
-    except ValueError:
-        return False
+    """Compare canonical absolute keys with a component boundary (including drive roots)."""
+    if p_key == root_key:
+        return inclusive
+    return p_key.startswith(root_key if root_key.endswith(os.sep) else root_key + os.sep)
 
 
 def env_dependency_reason(path, *, root=None, allow_ancestor=False):
@@ -573,9 +575,35 @@ class SafetyError(ValueError):
     pass
 
 
+_read_names = ContextVar("read_path_names", default=None)
+
+
+@contextmanager
+def read_path_check():
+    """Share Win32 alias expansion within one synchronous read-only permission check."""
+    if os.name != 'nt':
+        yield
+        return
+    token = _read_names.set({})
+    try:
+        yield
+    finally:
+        _read_names.reset(token)
+
+
 def normal(path):
     """Canonical separators/case are compared with key(); never resolve a link."""
-    value = os.path.normpath(os.path.abspath(os.fspath(path)))
+    raw = os.fspath(path)
+    cache = _read_names.get()
+    if cache is None:
+        return _normalize(raw)
+    if raw not in cache:
+        cache[raw] = _normalize(raw)
+    return cache[raw]
+
+
+def _normalize(raw):
+    value = os.path.normpath(os.path.abspath(raw))
     if os.name == 'nt':
         if value.startswith(('\\\\?\\', '\\\\.\\')):
             raise SafetyError('不支持设备路径或扩展路径别名')

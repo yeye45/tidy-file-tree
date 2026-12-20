@@ -55,18 +55,6 @@ QUESTIONS = [
         "affects": [],
     },
     {
-        "id": "adult_separation",
-        "q": "成人内容和普通内容要不要分开？",
-        "why": "影响最大。混在一起的话，找普通内容会不断撞见成人内容；"
-               "分开则要多一个顶层目录。",
-        "options": [
-            "分开，成人内容独立成区",
-            "混在一起，不介意",
-            "分开，但只在特定类型里（如音声/游戏分开，图片不分开）",
-        ],
-        "affects": ["adult_audio", "adult_game", "adult_image"],
-    },
-    {
         "id": "video_split",
         "q": "视频要不要按用途分？",
         "why": "影视（电影/剧集）、学习资料（课程/科普）、娱乐视频（B站/录屏）"
@@ -134,6 +122,14 @@ QUESTIONS = [
     },
 ]
 
+ADULT_CONTENT_QUESTION = {
+    "id": "adult_separation",
+    "q": "扫描发现了成人内容。这部分要单独归类吗？",
+    "why": "可以为这部分内容单独设置去向，也可以沿用原分类。",
+    "options": ["分开，成人内容独立成区", "不分开，沿用原分类"],
+    "affects": ["adult_audio", "adult_game", "adult_image"],
+}
+
 
 def find_policy(root):
     return organize_dir(root) / "policy.json"
@@ -152,6 +148,12 @@ def cmd_ask(args):
     done = existing.get("setup") or {}
 
     out = {"root": root, "questions": [], "alreadyAnswered": list(done.keys())}
+    if getattr(args, "adult_content_found", False):
+        if not done.get("adult_separation"):
+            out["questions"].append(ADULT_CONTENT_QUESTION)
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+
     for q in QUESTIONS:
         if q["id"] in done:
             continue
@@ -346,6 +348,9 @@ def cmd_show(args):
         else:
             print(f"  {q['q']}")
             print(f"    → {v}")
+    if setup.get("adult_separation"):
+        print("  成人内容归类偏好")
+        print(f"    → {setup['adult_separation']}")
     return 0
 
 
@@ -357,6 +362,7 @@ def main(argv=None):
 
     s = sub.add_parser("ask", help="生成要问的问题")
     s.add_argument("root")
+    s.add_argument("--adult-content-found", action="store_true", help="扫描明确发现成人内容后，仅生成该项补充问题")
     s.set_defaults(func=cmd_ask)
 
     s = sub.add_parser("apply", help="把答案写进 policy.json")

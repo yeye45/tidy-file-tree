@@ -4,16 +4,20 @@ These tests deliberately use small synthetic trees and the public CLI.  The
 receipt binds the preview to the exact action file and filesystem state, so a
 reviewed plan must fail closed if either changes before apply.
 """
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 PROJECT = Path(__file__).resolve().parents[1]
 CLI = PROJECT / "tidy_file_tree.py"
+EXECUTOR = PROJECT / "core" / "executor.py"
 
 
 class ApplyReceiptCase(unittest.TestCase):
@@ -34,10 +38,15 @@ class ApplyReceiptCase(unittest.TestCase):
         lines.extend("\t".join(map(str, row)) for row in rows)
         self.actions.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    def run_cli(self, *args):
+    def run_cli(self, *args, input=None):
         return subprocess.run([sys.executable, str(CLI), *map(str, args)],
                               cwd=PROJECT, env=self.env, text=True,
-                              encoding="utf-8", capture_output=True)
+                              encoding="utf-8", input=input, capture_output=True)
+
+    def run_executor(self, *args, input=None):
+        return subprocess.run([sys.executable, str(EXECUTOR), *map(str, args)],
+                              cwd=PROJECT, env=self.env, text=True,
+                              encoding="utf-8", input=input, capture_output=True)
 
     def preview(self, root=None, receipt=None):
         return self.run_cli("apply", root or self.root, "--actions", self.actions,
@@ -234,6 +243,160 @@ class ApplyReceiptCase(unittest.TestCase):
         other_root.mkdir()
         result = self.consume(root=other_root)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(source.exists())
+        self.assertFalse(target.exists())
+
+    def test_interactive_stop_vs_eof_and_json_output_without_stdout_pollution(self):
+        dest = self.root / "dest"
+        dest.mkdir()
+        first = self.root / "one.txt"
+        second = self.root / "two.txt"
+        first.write_text("1", encoding="utf-8")
+        second.write_text("2", encoding="utf-8")
+        self.write_actions([
+            ("move", first, dest, "batch 1"),
+            ("move", second, dest, "batch 2"),
+        ])
+
+        # Dry-run --json must not pollute stdout with preview lines
+        dry = self.run_executor("apply", "--root", self.root, "--actions", self.actions,
+                                "--dry-run", "--receipt", self.receipt, "--json")
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        dry_data = json.loads(dry.stdout)
+        self.assertEqual(dry_data["planned"], 2)
+        self.assertEqual(dry_data["completed"], 0)
+        self.assertEqual(dry_data["remaining"], 2)
+        self.assertEqual(dry_data["blocked"], 0)
+        self.assertEqual(dry_data["status"], "dry_run")
+        self.assertTrue(dry_data["dry_run"])
+
+        # Interactive active stop (n\n) with --json: exit 0, clean JSON stdout, stopped status
+        stopped = self.run_executor("apply", "--root", self.root, "--actions", self.actions,
+                                    "--receipt", self.receipt, "--batch-size", "1", "--json",
+                                    input="n\n")
+        self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+        stop_data = json.loads(stopped.stdout)
+        self.assertEqual(stop_data["planned"], 2)
+        self.assertEqual(stop_data["completed"], 1)
+        self.assertEqual(stop_data["remaining"], 1)
+        self.assertEqual(stop_data["blocked"], 0)
+        self.assertEqual(stop_data["status"], "stopped")
+        self.assertEqual(stop_data["stop_reason"], "user_stop")
+        self.assertTrue((dest / "one.txt").is_file())
+        self.assertTrue(second.is_file())
+
+        # Undo so we can test EOF on the same two actions
+        undo = self.run_cli("undo", "--journal", self.root / "_organize" / "journal.tsv", "--last")
+        self.assertEqual(undo.returncode, 0, undo.stdout + undo.stderr)
+
+        # Re-preview into a fresh receipt, then test EOF (empty stdin) with --json
+        receipt2 = self.base / "review2.json"
+        self.assertEqual(self.preview(receipt=receipt2).returncode, 0)
+        eof_res = self.run_executor("apply", "--root", self.root, "--actions", self.actions,
+                                    "--receipt", receipt2, "--batch-size", "1", "--json",
+                                    input="")
+        self.assertEqual(eof_res.returncode, 1, eof_res.stdout + eof_res.stderr)
+        eof_data = json.loads(eof_res.stdout)
+        self.assertEqual(eof_data["planned"], 2)
+        self.assertEqual(eof_data["completed"], 1)
+        self.assertEqual(eof_data["remaining"], 1)
+        self.assertEqual(eof_data["blocked"], 0)
+        self.assertEqual(eof_data["status"], "eof")
+        self.assertEqual(eof_data["stop_reason"], "eof")
+        self.assertTrue((dest / "one.txt").is_file())
+        self.assertTrue(second.is_file())
+
+        # Undo and verify default non-JSON human output distinguishes incomplete vs complete
+        self.assertEqual(self.run_cli("undo", "--journal", self.root / "_organize" / "journal.tsv", "--last").returncode, 0)
+        receipt3 = self.base / "review3.json"
+        self.assertEqual(self.preview(receipt=receipt3).returncode, 0)
+        cli_stop = self.run_cli("apply", self.root, "--actions", self.actions,
+                                "--receipt", receipt3, "--batch-size", "1", input="n\n")
+        self.assertEqual(cli_stop.returncode, 0, cli_stop.stdout + cli_stop.stderr)
+        self.assertIn("未完成", cli_stop.stdout)
+        self.assertNotIn("完成：成功", cli_stop.stdout)
+
+        self.assertEqual(self.run_cli("undo", "--journal", self.root / "_organize" / "journal.tsv", "--last").returncode, 0)
+        receipt4 = self.base / "review4.json"
+        self.assertEqual(self.preview(receipt=receipt4).returncode, 0)
+        cli_eof = self.run_cli("apply", self.root, "--actions", self.actions,
+                               "--receipt", receipt4, "--batch-size", "1", input="")
+        self.assertEqual(cli_eof.returncode, 1, cli_eof.stdout + cli_eof.stderr)
+        self.assertIn("EOF", cli_eof.stdout)
+        self.assertIn("未完成", cli_eof.stdout)
+
+        # Undo and verify complete execution with --json
+        self.assertEqual(self.run_cli("undo", "--journal", self.root / "_organize" / "journal.tsv", "--last").returncode, 0)
+        receipt5 = self.base / "review5.json"
+        self.assertEqual(self.preview(receipt=receipt5).returncode, 0)
+        done_res = self.run_executor("apply", "--root", self.root, "--actions", self.actions,
+                                     "--receipt", receipt5, "--json")
+        self.assertEqual(done_res.returncode, 0, done_res.stdout + done_res.stderr)
+        done_data = json.loads(done_res.stdout)
+        self.assertEqual(done_data["planned"], 2)
+        self.assertEqual(done_data["completed"], 2)
+        self.assertEqual(done_data["remaining"], 0)
+        self.assertEqual(done_data["blocked"], 0)
+        self.assertEqual(done_data["status"], "completed")
+
+    def test_mid_batch_interruption_persists_state_and_emits_json(self):
+        if str(PROJECT / "core") not in sys.path:
+            sys.path.insert(0, str(PROJECT / "core"))
+        import executor
+        from safety import SafetyError
+
+        dest = self.root / "dest"
+        dest.mkdir()
+        first = self.root / "first.txt"
+        second = self.root / "second.txt"
+        first.write_text("1", encoding="utf-8")
+        second.write_text("2", encoding="utf-8")
+        self.write_actions([
+            ("move", first, dest, "item 1"),
+            ("move", second, dest, "item 2"),
+        ])
+        self.assertEqual(self.preview().returncode, 0)
+
+        real_tx = executor.transaction
+        calls = {"n": 0}
+
+        def failing_second(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise SafetyError("simulated mid-batch interruption")
+            return real_tx(*args, **kwargs)
+
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with patch.dict(os.environ, {"LOCALAPPDATA": self.env["LOCALAPPDATA"],
+                                     "XDG_STATE_HOME": self.env["LOCALAPPDATA"]}):
+            with patch.object(executor, "transaction", side_effect=failing_second):
+                with patch.object(sys, "stdout", stdout_buf), patch.object(sys, "stderr", stderr_buf):
+                    rc = executor.main(["apply", "--root", str(self.root), "--actions", str(self.actions),
+                                        "--receipt", str(self.receipt), "--json"])
+        self.assertEqual(rc, 1)
+        payload = json.loads(stdout_buf.getvalue())
+        self.assertEqual(payload["planned"], 2)
+        self.assertEqual(payload["completed"], 1)
+        self.assertEqual(payload["remaining"], 1)
+        self.assertEqual(payload["blocked"], 0)
+        self.assertEqual(payload["status"], "interrupted")
+        self.assertEqual(payload["stop_reason"], "interrupted")
+        state = json.loads((self.root / "_organize" / "apply-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["status"], "interrupted")
+        self.assertEqual(state["completed"], 1)
+        self.assertEqual(state["remaining"], 1)
+
+    def test_apply_refuses_to_overwrite_unrelated_apply_state_file(self):
+        source, target = self.simple_move()
+        self.assertEqual(self.preview().returncode, 0)
+        org = self.root / "_organize"
+        org.mkdir(exist_ok=True)
+        foreign = org / "apply-state.json"
+        foreign.write_bytes(b'{"unrelated": true}')
+        result = self.consume()
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(foreign.read_bytes(), b'{"unrelated": true}')
         self.assertTrue(source.exists())
         self.assertFalse(target.exists())
 

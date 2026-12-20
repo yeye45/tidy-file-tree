@@ -20,6 +20,12 @@ TidyFileTree is an open-source organizer for download folders, software collecti
 
 ## Quick start
 
+### Load the Skill in your agent
+
+Load [SKILL.md](SKILL.md) with `FLOW.md` and `references/` alongside it. From a checkout, run `python tidy_file_tree.py`. With the wheel installed, run `tidy-file-tree skill-path` to locate the bundled Skill directory for your host. The host dispatches independent folder investigations, then reviews relationships and destinations across the entire scope. Installing the CLI does not start an agent.
+
+### Use the command line
+
 Requires Python 3.9 or later. Windows PowerShell users can also use the wrappers in `scripts/`. When upgrading from an earlier version installed through pip, uninstall that package first.
 
 ```bash
@@ -42,9 +48,11 @@ tidy-file-tree ui (Join-Path $demo.FullName "root") --lang en --open
 ## Organize your files
 
 1. **Inspect folders.** Run `tidy-file-tree scan "D:\ToSort" --tree` to open the read-only interactive directory tree (with free pan/zoom, collapsible wide branches, and on-demand drill-down) and review folder types and episode drafts.
-2. **Set the scope, inventory, and track progress.** Use `tidy-file-tree setup ask <directory>` to confirm your goal (organizing vs. reclaiming disk space), category preferences, and protected paths, then save answers with `tidy-file-tree setup apply <directory> answers.json`. Give your AI agent [SKILL.md](SKILL.md) to record probes, inventory units, and group related items. Run `tidy-file-tree progress <directory>` anytime for a live S0–S6 dashboard and next-step guidance, and `tidy-file-tree coverage <directory>` to check for omissions.
-3. **Choose destinations and preview.** Run `tidy-file-tree decisions <directory>` and `tidy-file-tree ui <directory> --no-open`. From the live dashboard, select **Open review board**, choose an item on the left and a destination on the right, then select **Preview changes**. Unassigned items stay in place.
+2. **Set the scope, inventory, and track progress.** Use `tidy-file-tree setup ask <directory>` to confirm your goal (organizing vs. reclaiming disk space), category preferences, and protected paths, then save answers with `tidy-file-tree setup apply <directory> answers.json`. Give your agent [SKILL.md](SKILL.md) to identify independent units and then decide their destinations. Run `tidy-file-tree progress <directory>` to follow both rounds. **Folders** lists units and groups by source. **Technical details** shows the S0–S6 records. Run `tidy-file-tree coverage <directory>` to check for omissions.
+3. **Choose destinations and preview.** Run `tidy-file-tree decisions <directory>` and `tidy-file-tree ui <directory> --no-open`. Select **Plan** on the live dashboard and expand a card to check its sources and evidence. Assign items individually or select **Add all verified groups to draft**. Use **By destination** to check assignments and **Compare** to track draft moves and renames. Select **Preview changes**. Unassigned items stay in place.
 4. **Review and confirm.** The preview shows the source, expected destination, and any blockers for each action. If the changes look right, confirm this preview in your current conversation.
+
+Bulk selection covers the entire plan, including filtered-out groups and verified decisions to keep items in place. It skips groups with any manual assignment, unresolved evidence, conflicting answers, user choices or review-only items. Undo restores the batch in one step. Drafts leave files untouched. Check the preview for final paths when names collide.
 
 For a standalone workflow, open the offline board with `tidy-file-tree ui <directory> --open`, download the action plan, and generate a preview and receipt with the command below.
 
@@ -78,7 +86,7 @@ You approve the file operations. The preview receipt checks source identity and 
 | Feature | Purpose |
 | --- | --- |
 | Interactive directory tree | Pan, zoom, and progressively drill down in a read-only tree showing folder types and episode drafts |
-| Live stage dashboard | `progress` tracks S0–S6 completion, coverage, protected skips, and next-step hints in real time |
+| Live stage dashboard | `progress` tracks both rounds, coverage, user choices and execution history. Technical details include S0–S6 |
 | AI review and browser board | Export questions, import answers, confirm groups and node-level decisions, and inspect protected skips |
 | Preview, apply, and journal | Preview path changes and blockers, then verify with a JSON receipt before applying |
 | History Explorer and undo | Browse historical pre-move folders like a file manager to trace multi-hop/parent-move destinations; `--serve` adds 1-click Reveal in Explorer, plus full undo and recovery |
@@ -94,7 +102,30 @@ See the [workflow guide](FLOW.md), [agent instructions](SKILL.md), [feedback gui
 
 ### AI review, protection markers, and system drives
 
-`tidy-file-tree decisions <directory> --need-ai` exports groups that need review. Use `--answers` to import responses. From the browser tree, you can export AI questions with conflicts and sample filenames, then import answers at the corresponding nodes. Write protection markers (`NO_TOUCH`, `WORKSPACE`, `FOREIGN`, `SECRET`) via `tidy-file-tree markers <directory> --action add ...` or `scripts/markers.ps1`. Targeting a system drive root (such as `C:\`) requires `--allow-system-drive` and isolates state under `%LOCALAPPDATA%`.
+`tidy-file-tree decisions <directory> --round-two` exports all placement tasks. Add `--fresh` for a new run. `--need-ai` filters for difficult cases. Use `--answers` to import responses. From the browser tree, you can export AI questions with conflicts and sample filenames, then import answers at the corresponding nodes as tree drafts only. Write protection markers (`NO_TOUCH`, `WORKSPACE`, `FOREIGN`, `SECRET`) via `tidy-file-tree markers <directory> --action add ...` or `scripts/markers.ps1`. Targeting a system drive root (such as `C:\`) requires `--allow-system-drive` and isolates state under `%LOCALAPPDATA%`.
+
+Mark someone else's directory as `FOREIGN` to exclude its entire subtree from scanning and organization. Expanding a folder loads 200 subfolders per page by default and checks up to 50,000 entries per level. If you see a truncation warning, scan a smaller subfolder directly.
+
+Set `mode` to `keep`, `move` with an existing `target`, `new` with a `newName` under the root, or `uncertain` to defer. A category and label alone cannot request a move or a new folder.
+
+Each question with a `sampleScope` key points to filename examples in `nameSummary`. Check for private filenames before sharing the export. On subsequent runs, the tool checks `observationId` and validates the destination before reusing a saved answer.
+
+File counts, sampling, and name summaries can share complete directory listings in memory during one decision or board build. The next run reads the directories again. When rules identify candidate folders, adding an unrelated folder usually preserves a confirmed keep or a move to one of those candidates. Reviews with no matches, a custom destination, or a proposed new folder still depend on the full destination list.
+
+### Check a sample of classification suggestions
+
+Use the same S4 snapshot for both commands. Run the first command, label the sample by hand, then run the second command.
+
+```powershell
+tidy-file-tree verify sample "D:\ToSort\_organize\decisions.json" --count 100 --seed 0 --out sample.json
+tidy-file-tree verify score "D:\ToSort\_organize\decisions.json" sample.json
+```
+
+Set `expectedMode` to `keep`, `move`, `new`, or `uncertain`. For moves and new folders, set `expectedTarget` to the destination relative to the root. You can record the time spent in `reviewSeconds`. `sampleAccuracy` and `wrongMoveRate` cover sampled groups with a definite label and an available suggestion. They do not estimate accuracy across the full directory.
+
+### Batch execution and interruptions
+
+Add `--json` to `apply` for a structured summary. Stopping at a batch prompt (`stopped`) returns 0. End of input (`eof`) returns a nonzero code. For automation, check `status`, `remaining`, and `blocked` together. After an interruption, check `progress` and the operation history, then preview the remaining actions again. The state directory stores batch counts in `apply-state.json`.
 
 ### Preview receipts and HTML preview
 

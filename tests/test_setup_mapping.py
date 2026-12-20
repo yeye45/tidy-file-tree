@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,29 @@ import setup
 
 
 class SetupVideoMappingTests(unittest.TestCase):
+    def test_adult_preference_is_asked_only_after_explicit_scan_confirmation(self):
+        with tempfile.TemporaryDirectory(prefix='.organizer-test-setup-', dir=PROJECT) as temp:
+            root = Path(temp)
+            cli = [sys.executable, '-B', str(PROJECT / 'tidy_file_tree.py'), 'setup']
+
+            def questions(*args):
+                result = subprocess.run([*cli, 'ask', str(root), *args], check=True, capture_output=True, encoding='utf-8')
+                return [question['id'] for question in json.loads(result.stdout)['questions']]
+
+            initial = questions()
+            self.assertIn('goal', initial)
+            self.assertNotIn('adult_separation', initial)
+            self.assertEqual(questions('--adult-content-found'), ['adult_separation'])
+
+            policy = root / '_organize' / 'policy.json'
+            policy.parent.mkdir()
+            policy.write_text(json.dumps({'setup': {'adult_separation': '分开，成人内容独立成区'}}), encoding='utf-8')
+            self.assertEqual(questions('--adult-content-found'), [])
+            shown = subprocess.run([*cli, 'show', str(root)],
+                                   check=True, capture_output=True, encoding='utf-8').stdout
+            self.assertIn('成人内容归类偏好', shown)
+            self.assertNotIn('扫描发现了成人内容', shown)
+
     def test_adult_mapping_is_removed_on_toggle_and_manual_destination_survives(self):
         policy = {'mapping': {}, '_adultSeparated': True,
                   '_setupGeneratedMapping': {'adult_audio': '成人内容', 'adult_game': '成人内容', 'adult_image': '成人内容'}}

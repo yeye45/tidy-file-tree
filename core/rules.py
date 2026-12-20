@@ -267,7 +267,7 @@ def apply_to(data, safety_mod=None, decisions_mod=None):
                     # 有映射时只用它——不要混进 suggest 的候选名
                     target_list = [target]
                 if keys and target_list:
-                    cross.append({"keys": keys, "to": target_list})
+                    cross.append({"category": name, "keys": keys, "to": target_list})
             if cross:
                 decisions_mod.CROSS_RULES = cross
                 changed.append(f"decisions.CROSS_RULES(v2, {len(cross)}条)")

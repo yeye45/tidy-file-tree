@@ -1,5 +1,6 @@
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -183,7 +184,7 @@ class ScanTreeTests(unittest.TestCase):
         self.assertEqual(nodes['Episodes']['kind'], 'series')
         self.assertEqual(nodes['Episodes']['sequence']['range'], '1-3')
         self.assertEqual(nodes['Portable']['kind'], 'runtime')
-        self.assertEqual(nodes['Foreign']['status'], 'skipped')
+        self.assertNotIn('Foreign', nodes)
         with self.assertRaises(SafetyError):
             scan_tree.scan_protection(secret)
 
@@ -310,3 +311,291 @@ class ScanTreeTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join()
+
+    def test_wide_branch_pagination_resumes_past_239_without_duplicates(self):
+        for index in range(260):
+            (self.root / f'sub_{index:03}').mkdir()
+        secret = self.root / 'SECRET_WIDE_TEST'
+        secret.mkdir()
+        self.markers(self.root, (secret, 'SECRET'))
+
+        events = self.stream(depth=1)
+        self.assertNotIn(secret.name, json.dumps(events))
+        children = [event for event in events if event['event'] == 'node' and event.get('parent') == 0]
+        initial_names = [child['name'] for child in children]
+        self.assertEqual(len(initial_names), 239)
+        self.assertEqual(initial_names[0], 'sub_000')
+        self.assertEqual(initial_names[-1], 'sub_238')
+
+        root_node = {}
+        for event in events:
+            if event['event'] == 'node' and event['id'] == 0:
+                root_node.update(event)
+        self.assertTrue(root_node['hasMore'])
+        self.assertEqual(root_node['unloaded'], 21)
+        self.assertEqual(root_node['nextCursor'], 'sub_238')
+        self.assertEqual(root_node['nextOffset'], 239)
+        self.assertFalse(root_node['scanLimited'])
+
+        server, url = scan_tree.make_server(self.root, 1, 'en')
+        with server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with urlopen(url + 'expand?path=&after=' + root_node['nextCursor'] + '&limit=200', timeout=5) as res:
+                    tail = json.loads(res.read().decode('utf-8'))
+                tail_names = [item['name'] for item in tail['children']]
+                self.assertEqual(len(tail_names), 21)
+                self.assertEqual(set(initial_names) & set(tail_names), set())
+                self.assertEqual(sorted(initial_names + tail_names), [f'sub_{i:03}' for i in range(260)])
+                self.assertFalse(tail['hasMore'])
+                self.assertFalse(tail['limited'])
+                self.assertEqual(tail['remaining'], 0)
+                self.assertIsNone(tail['nextCursor'])
+                self.assertIsNone(tail['nextOffset'])
+                self.assertNotIn(secret.name, json.dumps(tail))
+
+                # Legacy call without cursor returns first 200 and resumes cleanly.
+                with urlopen(url + 'expand?path=&limit=200', timeout=5) as res:
+                    page1 = json.loads(res.read().decode('utf-8'))
+                self.assertEqual(len(page1['children']), 200)
+                self.assertTrue(page1['hasMore'])
+                self.assertTrue(page1['limited'])
+                self.assertEqual(page1['remaining'], 60)
+                self.assertEqual(page1['nextCursor'], 'sub_199')
+                with urlopen(url + 'expand?path=&after=' + page1['nextCursor'] + '&limit=99999', timeout=5) as res:
+                    page2 = json.loads(res.read().decode('utf-8'))
+                self.assertEqual(page2['limit'], scan_tree.EXPAND_MAX_LIMIT)
+                self.assertEqual(len(page2['children']), 60)
+                self.assertFalse(page2['hasMore'])
+                merged = [item['name'] for item in page1['children']] + [item['name'] for item in page2['children']]
+                self.assertEqual(merged, [f'sub_{i:03}' for i in range(260)])
+
+                # Offset fallback works and invalid numeric parameters report an error.
+                with urlopen(url + 'expand?path=&offset=239&limit=200', timeout=5) as res:
+                    by_offset = json.loads(res.read().decode('utf-8'))
+                self.assertEqual([item['name'] for item in by_offset['children']], tail_names)
+                with urlopen(url + 'expand?path=&offset=bad', timeout=5) as res:
+                    invalid = json.loads(res.read().decode('utf-8'))
+                self.assertIn('error', invalid)
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_wide_branch_past_entry_limit_and_explicit_scan_truncation(self):
+        for index in range(30):
+            (self.root / f'a_{index:02}.txt').touch()
+        for index in range(18):
+            (self.root / f'z_{index:02}').mkdir()
+
+        with patch.object(scan_tree, 'ENTRY_LIMIT', 12):
+            events_d0 = self.stream(depth=0)
+            root_d0 = {}
+            for event in events_d0:
+                if event['event'] == 'node' and event['id'] == 0:
+                    root_d0.update(event)
+            self.assertTrue(root_d0['hasMore'])
+            self.assertIsNone(root_d0['unloaded'])
+
+            events_d1 = self.stream(depth=1)
+            names = [event['name'] for event in events_d1 if event['event'] == 'node' and event.get('parent') == 0]
+            self.assertEqual(names, [f'z_{i:02}' for i in range(18)])
+
+            root, protection = scan_tree.scan_protection(self.root)
+            page1 = scan_tree.expand_node(root, protection, '', child_limit=10)
+            self.assertEqual([item['name'] for item in page1['children']], [f'z_{i:02}' for i in range(10)])
+            self.assertTrue(page1['hasMore'])
+            self.assertEqual(page1['remaining'], 8)
+            self.assertFalse(page1['scanLimited'])
+            page2 = scan_tree.expand_node(root, protection, '', child_limit=10, after=page1['nextCursor'])
+            self.assertEqual([item['name'] for item in page2['children']], [f'z_{i:02}' for i in range(10, 18)])
+            self.assertFalse(page2['hasMore'])
+            self.assertEqual(page2['remaining'], 0)
+            self.assertFalse(page2['scanLimited'])
+
+        # Explicit enumeration cap keeps scanLimited/limited True through final page.
+        capped = self.root / 'huge'
+        capped.mkdir()
+        for index in range(18):
+            (capped / f'd_{index:02}').mkdir()
+        with patch.object(scan_tree, 'CHILD_ENUM_LIMIT', 10):
+            root, protection = scan_tree.scan_protection(self.root)
+            p1 = scan_tree.expand_node(root, protection, 'huge', child_limit=6)
+            self.assertTrue(p1['scanLimited'])
+            self.assertTrue(p1['limited'])
+            self.assertTrue(p1['hasMore'])
+            self.assertIsNone(p1['remaining'])
+            p2 = scan_tree.expand_node(root, protection, 'huge', child_limit=6, after=p1['nextCursor'])
+            self.assertTrue(p2['scanLimited'])
+            self.assertTrue(p2['limited'])
+            self.assertFalse(p2['hasMore'])
+            self.assertIsNone(p2['remaining'])
+
+    def test_ten_thousand_subdirs_paginate_without_duplication_or_secret_leak(self):
+        class FakeEntry:
+            def __init__(self, parent, name):
+                self.name = name
+                self.path = str(parent / name)
+
+            def is_dir(self, follow_symlinks=False):
+                return True
+
+        class FakeScandir:
+            def __init__(self, entries):
+                self._entries = entries
+
+            def __enter__(self):
+                return iter(self._entries)
+
+            def __exit__(self, *_):
+                return False
+
+        secret = self.root / 'SECRET_10K'
+        secret.mkdir()
+        self.markers(self.root, (secret, 'SECRET'))
+        root, protection = scan_tree.scan_protection(self.root)
+        fake_entries = [FakeEntry(root, f'item_{i:05}') for i in reversed(range(10500))]
+        fake_entries.insert(500, FakeEntry(root, secret.name))
+
+        with patch('scan_tree.os.scandir', return_value=FakeScandir(fake_entries)):
+            found, scan_limited = scan_tree._list_child_dirs(root, root, protection)
+        self.assertFalse(scan_limited)
+        names = [child.name for child, _ in found]
+        self.assertEqual(len(names), 10500)
+        self.assertNotIn(secret.name, names)
+        self.assertEqual(names[0], 'item_00000')
+        self.assertEqual(names[-1], 'item_10499')
+
+        collected = []
+        cursor = None
+        pages = 0
+        with patch('scan_tree.os.scandir', side_effect=lambda _p: FakeScandir(fake_entries)), \
+             patch('scan_tree.is_reparse', return_value=False), \
+             patch('scan_tree.is_system_attr', return_value=False), \
+             patch('scan_tree.guard', side_effect=lambda p, *_, **__: p), \
+             patch('scan_tree.inspect_level', return_value=([], [], 0, False)):
+            while True:
+                page = scan_tree.expand_node(root, protection, '', child_limit=200, after=cursor)
+                collected.extend(item['name'] for item in page['children'])
+                pages += 1
+                if not page['hasMore']:
+                    break
+                cursor = page['nextCursor']
+                self.assertLessEqual(pages, 60)
+        self.assertEqual(pages, 53)
+        self.assertEqual(collected, [f'item_{i:05}' for i in range(10500)])
+
+    def test_nested_exception_allow_container_consistent_for_scan_and_expand(self):
+        state = self.root / '_organize'
+        state.mkdir(exist_ok=True)
+        (state / 'policy.json').write_text(json.dumps({
+            'nested_protection': [
+                {'no_touch': 'Vault', 'exceptions': ['Vault/*/Screenshots']},
+                {'no_touch': 'Games', 'exceptions': ['Games/*/Screenshots']},
+            ],
+        }), encoding='utf-8')
+
+        for rel in (
+            ('Vault', 'Alpha', 'Screenshots', 'shot.png'),
+            ('Vault', 'Alpha', 'Screenshots', 'node_modules', 'pkg.js'),
+            ('Vault', 'Alpha', 'Other', 'data.bin'),
+            ('Vault', 'Alpha', 'Save', 'slot1.sav'),
+            ('Vault', 'Alpha', 'SECRET_VAULT', 'key.txt'),
+            ('Vault', 'Alpha', 'FOREIGN_VAULT', 'item.txt'),
+            ('Games', 'Alpha', 'Screenshots', 'cap.png'),
+            ('Games', 'Alpha', 'Other', 'bin.dat'),
+            ('Games', 'Alpha', 'Save', 'slot1.sav'),
+            ('Games', 'Alpha', 'SECRET_GAME', 'key.txt'),
+        ):
+            self.fixture_file(*rel)
+        self.markers(
+            self.root,
+            (self.root / 'Vault/Alpha/SECRET_VAULT', 'SECRET'),
+            (self.root / 'Vault/Alpha/FOREIGN_VAULT', 'FOREIGN'),
+            (self.root / 'Games/Alpha/SECRET_GAME', 'SECRET'),
+        )
+
+        # Vault/*/Screenshots is browsable consistently in initial observations and expand.
+        events = self.stream(depth=3)
+        data = json.dumps(events)
+        self.assertNotIn('SECRET_VAULT', data)
+        self.assertNotIn('key.txt', data)
+        self.assertNotIn('item.txt', data)
+        nodes = {}
+        for event in events:
+            if event['event'] == 'node':
+                nodes.setdefault(event['id'], {}).update(event)
+        by_rel = {}
+        for node_id, node in nodes.items():
+            parts = []
+            cur = node
+            while cur and cur.get('parent') is not None:
+                parts.append(cur['name'])
+                cur = nodes.get(cur['parent'])
+            by_rel['/'.join(reversed(parts))] = node
+        self.assertNotEqual(by_rel['Vault']['status'], 'skipped')
+        self.assertNotEqual(by_rel['Vault/Alpha']['status'], 'skipped')
+        self.assertNotEqual(by_rel['Vault/Alpha/Screenshots']['status'], 'skipped')
+        self.assertEqual(by_rel['Vault/Alpha/Other']['status'], 'skipped')
+        self.assertEqual(by_rel['Vault/Alpha/Save']['status'], 'skipped')
+        self.assertNotIn('Vault/Alpha/FOREIGN_VAULT', by_rel)
+
+        root, protection = scan_tree.scan_protection(self.root)
+        # Non-container guard remains locked down on read-only containers.
+        with self.assertRaises(SafetyError):
+            scan_tree.guard(root / 'Vault/Alpha', root, protection)
+
+        v_alpha = scan_tree.expand_node(root, protection, 'Vault/Alpha')
+        v_map = {item['name']: item for item in v_alpha['children']}
+        self.assertNotIn('SECRET_VAULT', v_map)
+        self.assertNotEqual(v_map['Screenshots']['status'], 'skipped')
+        self.assertEqual(v_map['Other']['status'], 'skipped')
+        self.assertEqual(v_map['Save']['status'], 'skipped')
+        self.assertNotIn('FOREIGN_VAULT', v_map)
+
+        # Forced protection (node_modules) stays blocked inside Screenshots exception.
+        v_shots = scan_tree.expand_node(root, protection, 'Vault/Alpha/Screenshots')
+        self.assertEqual({item['name']: item['status'] for item in v_shots['children']}['node_modules'], 'skipped')
+
+        for blocked in ('Vault/Alpha/Other', 'Vault/Alpha/Save', 'Vault/Alpha/SECRET_VAULT', 'Vault/Alpha/FOREIGN_VAULT'):
+            with self.assertRaises(SafetyError):
+                scan_tree.expand_node(root, protection, blocked)
+
+        # Games/Alpha agrees between inspect_level and expand_node (Screenshots allowed, Save/Other/SECRET protected).
+        _, insp_children, _, _ = scan_tree.inspect_level(root / 'Games/Alpha', root, protection)
+        insp_map = {child.name: marker for child, marker in insp_children}
+        self.assertNotIn('SECRET_GAME', insp_map)
+        self.assertIsNone(insp_map['Screenshots'])
+        self.assertIsNotNone(insp_map['Other'])
+        self.assertIsNotNone(insp_map['Save'])
+
+        g_alpha = scan_tree.expand_node(root, protection, 'Games/Alpha')
+        g_map = {item['name']: item for item in g_alpha['children']}
+        self.assertNotIn('SECRET_GAME', g_map)
+        self.assertNotEqual(g_map['Screenshots']['status'], 'skipped')
+        self.assertEqual(g_map['Other']['status'], 'skipped')
+        self.assertEqual(g_map['Save']['status'], 'skipped')
+        for blocked in ('Games/Alpha/Other', 'Games/Alpha/Save', 'Games/Alpha/SECRET_GAME'):
+            with self.assertRaises(SafetyError):
+                scan_tree.expand_node(root, protection, blocked)
+
+        # Games itself matches inspect_level and expand_node consistently.
+        _, root_children, _, _ = scan_tree.inspect_level(root, root, protection)
+        root_map = {child.name: marker for child, marker in root_children}
+        exp_root = scan_tree.expand_node(root, protection, '')
+        exp_root_map = {item['name']: item['status'] for item in exp_root['children']}
+        self.assertEqual(root_map['Games'] is not None, exp_root_map['Games'] == 'skipped')
+
+        # System-attributed directory cannot be expanded directly on Windows.
+        if os.name == 'nt':
+            import ctypes
+            sys_dir = self.root / 'SysAttrDir'
+            sys_dir.mkdir()
+            set_attr = ctypes.windll.kernel32.SetFileAttributesW
+            try:
+                self.assertNotEqual(set_attr(str(sys_dir), 0x4), 0)
+                r2, p2 = scan_tree.scan_protection(self.root)
+                with self.assertRaises(SafetyError):
+                    scan_tree.expand_node(r2, p2, 'SysAttrDir')
+            finally:
+                set_attr(str(sys_dir), 0x80)

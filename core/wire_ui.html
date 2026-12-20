@@ -169,11 +169,51 @@ dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--tint);bo
 .correction-row label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
 .correction-row input{width:100%;min-width:0;color:var(--ink)}
 @media(max-width:740px){.correction-row{grid-template-columns:1fr 1fr}.correction-row strong{grid-column:1/-1}header{padding:8px 10px;align-items:flex-start;gap:5px}header h1{font-size:15px}.actions{flex-wrap:wrap;justify-content:flex-end}.actions button,.actions select{font-size:12px}.status-bar{padding:6px 10px}#board{padding:0 4px;grid-template-columns:minmax(0,1.1fr) 42px minmax(0,1fr)}.pane-head{font-size:12px}.card h3,.target-label{font-size:12.5px}.target.child{margin-left:10px}.pane-scroll{padding:4px 8px 14px 2px}.right .pane-scroll{padding:4px 2px 14px 8px}}
+header:has(.report-nav){flex-wrap:wrap}
+header:has(.report-nav) .brand-group{max-width:min(100%,320px)}
+.brand-group>div,.actions,.pane-scroll,.draft-tools{min-width:0}
+.actions,.draft-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.actions{flex-shrink:1;justify-content:flex-end}
+.draft-tools button{font-size:12px;padding:6px 10px}
+#batch{background:var(--accent-soft);color:var(--accent);border-color:var(--accent);font-weight:600}
+#backToCards{display:none}
+.flag-conflict,.guidance .flag-conflict,.guidance .flag-stale{color:var(--danger)}
+.guidance .flag-user{color:var(--warn)}
+#overview form{float:right}
+#overview h3{font-size:14px;margin:14px 0 6px;color:var(--muted)}
+#overviewBody,.guidance,.evidence{overflow-wrap:anywhere}
+.locate{display:flex;width:100%;text-align:left;justify-content:space-between;gap:10px;padding:9px 12px;border-radius:0;border-width:0 0 1px}
+.locate small{color:var(--muted)}
+.trees{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.trees section{background:var(--tint);padding:0 14px 14px;border-radius:10px}
+.trees ul{list-style:none;margin:0;padding:0}
+.trees ul ul{border-left:1px solid var(--line);margin-left:4px;padding-left:12px}
+.trees li{padding-top:6px}
+.trees b{color:var(--accent);font-size:12px}
+@media(max-width:740px){
+  header{flex-direction:column;align-items:stretch}
+  .brand-group>div{display:flex;gap:8px;align-items:center}
+  header h1{white-space:nowrap}
+  .actions{justify-content:flex-start;gap:4px}
+  .actions>*{padding:5px 7px}
+  .status-bar{gap:5px}.draft-tools button{padding:6px}
+  #board{grid-template-columns:minmax(0,1fr);padding:0 8px}
+  #board .right{grid-column:1}#backToCards{display:block}
+  #board:not(.picking) .right,#board.picking .left,#wires,#focusWiresBtn{display:none}
+  .pane-head input{flex:1;width:100%}
+  .pane-head .tabs{flex-wrap:wrap}
+  .port{width:36px;height:36px}
+  .pane-scroll{padding-right:14px}.right .pane-scroll{padding-left:14px}
+  .card h3,.target-label{font-size:14px}
+  .trees{grid-template-columns:1fr}
+  #hint{overflow-wrap:anywhere;padding:6px 10px}
+}
 </style>
 </head>
 <body>
 <header>
   <div class="brand-group"><span class="brand-icon" aria-hidden="true"></span><div><h1 data-i18n="TidyFileTree 连线工作台">TidyFileTree 连线工作台</h1><small title="__ROOT__">__ROOT__</small></div></div>
+  <!--REPORT_NAV-->
   <div class="actions">
     <select id="language" aria-label="语言" data-i18n-aria-label="语言"><option value="zh-CN">简体中文</option><option value="en">English</option></select>
     <button id="undoButton" class="ghost-btn" aria-label="撤销连线" data-i18n-aria-label="撤销连线" data-i18n="撤销">撤销</button>
@@ -194,13 +234,18 @@ dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--tint);bo
     <span class="filter-chip" id="targetFilterChip" hidden><span id="targetFilterText"></span><button type="button" id="clearTargetFilter" aria-label="清除目标筛选" data-i18n-aria-label="清除目标筛选">×</button></span>
     <button type="button" class="wire-mode-btn" id="focusWiresBtn" aria-pressed="false" hidden></button>
   </div>
-  <span class="metric-note" data-i18n="未连线项将留在原处，只连需要移动的即可">未连线项将留在原处，只连需要移动的即可</span>
+  <div class="draft-tools">
+    <button id="batch" class="ghost-btn" type="button" hidden></button>
+    <button id="byTarget" type="button" data-i18n="按去向查看">按去向查看</button>
+    <button id="compare" type="button" data-i18n="整理前后">整理前后</button>
+  </div>
 </div>
 <main id="board" aria-label="整理连线" data-i18n-aria-label="整理连线">
   <svg class="wire-svg" id="wires" aria-hidden="true"></svg>
   <section class="pane left" aria-label="来源" data-i18n-aria-label="来源">
     <div class="pane-head">
       <div class="tabs" id="viewTabs" role="tablist">
+        <button type="button" class="tab" role="tab" data-tab="user" aria-selected="false"></button>
         <button type="button" class="tab" role="tab" data-tab="decide" aria-selected="false"></button>
         <button type="button" class="tab" role="tab" data-tab="moves" aria-selected="false"></button>
         <button type="button" class="tab" role="tab" data-tab="linked" aria-selected="false"></button>
@@ -211,11 +256,15 @@ dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--tint);bo
     <div class="pane-scroll" id="left"></div>
   </section>
   <section class="pane right" aria-label="去向" data-i18n-aria-label="去向">
-    <div class="pane-head"><h2 data-i18n="目标目录">目标目录</h2><input id="targetSearch" type="search" aria-label="搜索目标" data-i18n-aria-label="搜索目标" placeholder="搜索目录或路径" data-i18n-placeholder="搜索目录或路径"></div>
+    <div class="pane-head"><button id="backToCards" type="button" data-i18n="返回来源">返回来源</button><h2 data-i18n="目标目录">目标目录</h2><input id="targetSearch" type="search" aria-label="搜索目标" data-i18n-aria-label="搜索目标" placeholder="搜索目录或路径" data-i18n-placeholder="搜索目录或路径"></div>
     <div class="pane-scroll" id="right"></div>
   </section>
 </main>
 <footer id="hint" role="status" data-i18n="点击卡片查看推荐目标，拖线或点选完成指定；未连线的项默认留在原处。">点击卡片查看推荐目标，拖线或点选完成指定；未连线的项默认留在原处。</footer>
+<dialog id="overview" aria-labelledby="overviewTitle">
+  <div class="dialog-head"><form method="dialog"><button data-i18n="关闭">关闭</button></form><h2 id="overviewTitle"></h2></div>
+  <div class="dialog-body" id="overviewBody"></div>
+</dialog>
 <dialog id="review" aria-labelledby="reviewTitle">
   <div class="dialog-head"><h2 id="reviewTitle" data-i18n="核对整理计划">核对整理计划</h2></div>
   <div class="dialog-body">
@@ -255,7 +304,7 @@ function t(source, values={}) {
   return message.replace(/\{([a-z]+)\}/g, (placeholder, name) => values[name] ?? placeholder);
 }
 const KEEP = '@keep';
-const tierLabels = {direct:'直接定',verify:'需验证',full:'完整验证'};
+const tierLabels = {direct:'直接定',verify:'常规核验',full:'完整验证'};
 const storageKey = 'tidy-file-tree-wires-v2:' + DATA.root;
 const themeKey = 'tidy-file-tree-theme';
 const rootSep = /^(?:[A-Za-z]:\\|\\\\)/.test(DATA.root) ? '\\' : '/';
@@ -265,8 +314,9 @@ const customTargets = new Set();
 const groups = DATA.nodes.flatMap(node => node.groups.map(group => {
   const id = JSON.stringify([node.id,group.id]);
   const units = group.units.map(unit => ({...unit,key:JSON.stringify([id,unit.id])}));
-  const hay = [group.name, node.path, ...units.map(u => u.label)].join('\n').toLocaleLowerCase();
-  return {...group,id,node,units,keys:units.length ? units.map(u => u.key) : [id],_hay:hay};
+  const origins = [...new Set(units.filter(u=>u.relative).map(u=>u.relative.split('/').slice(0,-1).join('/') || '.'))];
+  const hay = [group.name, node.path, group.ai?.planningGroup, ...units.map(u => u.relative || u.label)].join('\n').toLocaleLowerCase();
+  return {...group,id,node,units,origins,keys:units.length ? units.map(u => u.key) : [id],_hay:hay};
 }));
 const byGroup = new Map(groups.map(g => [g.id,g]));
 const unitKeys = new Set(groups.flatMap(g => g.keys));
@@ -296,14 +346,18 @@ let leftLimit = 50;
 let focusWiresOnly = false;
 const undoStack = [], redoStack = [];
 
+function verified(g) {
+  return g.status === 'verified' && !g.keys.some(k => invalidatedPlaces.has(k));
+}
 function needsDecision(g) {
+  if (g.status && !verified(g)) return true;
   if (g.keys.some(key => invalidatedPlaces.has(key) && !places.has(key))) return true;
-  if (g.suggest.needsCheck || g.tier === 'full' || !g.suggest.target) return true;
+  if (g.suggest.needsCheck || (g.tier === 'full' && !g.ai) || !g.suggest.target) return true;
   const c = g.ai?.confirmation;
   return Boolean(c && (c.holds !== true || c.confidence === 'low'));
 }
 function isSuggestedMove(g) {
-  return Boolean(g.suggest.target && g.suggest.target !== KEEP);
+  return verified(g) && Boolean(g.suggest.target && g.suggest.target !== KEEP);
 }
 function readSetting(key, legacyKey, parse) {
   try {
@@ -353,7 +407,10 @@ for (const entry of savedPlaces) {
   if (!allowedAssignment(id,target) || witness !== (sourceWitnesses.get(id) ?? null)) invalidatedPlaces.add(id);
   else places.set(id,target);
 }
-let currentTab = groups.some(needsDecision) ? 'decide' : groups.some(isSuggestedMove) ? 'moves' : 'all';
+function needsUser(g) {
+  return (g.status === 'user' || !g.status) && state(g).count < g.keys.length;
+}
+let currentTab = groups.some(needsUser) ? 'user' : groups.some(g => needsDecision(g) && state(g).count < g.keys.length) ? 'decide' : groups.some(isSuggestedMove) ? 'moves' : 'all';
 const savedTheme = readSetting(themeKey, 'packtidy-theme', raw => {
   if (raw === 'light' || raw === 'dark') return raw;
 });
@@ -371,11 +428,11 @@ function state(g) {
 function normalizePath(value) {
   return DATA.caseInsensitive ? value.replace(/\\/g,'/').toLocaleLowerCase() : value;
 }
-function plannedActions() {
+function plannedActions(draft = places) {
   const actions = [];
   for (const g of groups) {
     for (const u of g.units) {
-      const target = places.get(u.key);
+      const target = draft.get(u.key);
       if (!target || target === KEEP || !u.source || !u.sourceWitness || !allowedAssignment(u.key,target)) continue;
       const rename = renameChoices.get(u.key);
       if (rename) actions.push({row:['rename',u.source,rename.newName,'工作台确认改名'], target:rename.target});
@@ -411,6 +468,7 @@ function computeConflicts(actions = plannedActions()) {
     const destination = normalizePath(target);
     // A move cannot use a folder that another action would rename or create by renaming.
     for (let parent = destination; parent;) {
+      if (sources.has(parent)) conflict(source,sources.get(parent));
       if (renamed.has(parent)) conflict(source,renamed.get(parent));
       if (renameTargets.has(parent)) conflict(source,renameTargets.get(parent));
       parent = parent.slice(0,Math.max(0,parent.lastIndexOf('/')));
@@ -425,37 +483,9 @@ function groupHasConflict(g) {
   if (!currentConflicts.size) return false;
   return g.units.some(u => u.source && places.get(u.key) && places.get(u.key) !== KEEP && currentConflicts.has(normalizePath(u.source)));
 }
-// Semantic hints to surface relevant alternative destination candidates alongside the AI primary pick.
-const HINTS = [
-  [['课程','教材','学习','教程','电子书','书','文档','资料','论文','笔记','course','study','book','doc'], ['study','文档','课程','电子书','学习','documents','samples/text']],
-  [['视频','影视','剧集','电影','录屏','动画','video','movie','series','media'], ['media','media/videos','影视','视频']],
-  [['图','照片','相册','壁纸','素材','photo','image','pic'], ['media/images','photos','图','相册']],
-  [['工具','软件','安装','程序','驱动','装机','tool','soft','app','install'], ['tools','study/tools','toolchain','software','工具','软件']],
-  [['镜像','系统','iso','backup','快照','备份'], ['systemimages','oldbackup','backup','archive','镜像','备份']],
-  [['游戏','game','unity'], ['game','游戏']],
-];
-function getCandidates(g) {
-  if (!g) return {primary:null, alts:[]};
-  const primary = g.suggest.target && targets.has(g.suggest.target) ? g.suggest.target : null;
-  const hay = [g.name, g.why || '', g.suggest.reason || '', g.suggest.label || '', ...(g.suggest.evidence || [])].join(' ').toLocaleLowerCase();
-  const primaryZone = primary && primary !== KEEP ? targets.get(primary) : null;
-  const primaryTop = primaryZone ? primaryZone.label.split('/')[0].toLocaleLowerCase() : '';
-  const scored = [];
-  for (const z of DATA.zones) {
-    if (z.path === primary || z.path === g.node.path) continue;
-    const zl = z.label.toLocaleLowerCase();
-    let score = 0;
-    if (primaryTop && zl.split('/')[0] === primaryTop) score += 5;
-    for (const [srcWords, dstWords] of HINTS) {
-      if (srcWords.some(w => hay.includes(w)) && dstWords.some(w => zl.includes(w))) score += 4;
-    }
-    if (g.name.length >= 2 && zl.includes(g.name.toLocaleLowerCase())) score += 6;
-    if (z.new) score += 1;
-    if (score > 0) scored.push([score, z.path]);
-  }
-  scored.sort((a,b) => b[0] - a[0]);
-  const alts = scored.slice(0, 2).map(([,p]) => p);
-  return {primary, alts};
+// Only a current, confirmed placement can be highlighted as a recommendation.
+function recommended(g) {
+  return g && verified(g) && targets.has(g.suggest.target) ? g.suggest.target : null;
 }
 function unresolvedPlaces() {return [...invalidatedPlaces].filter(key => !places.has(key));}
 function save() {
@@ -475,16 +505,21 @@ function sourceAttrs(group,unit) {
 function reason(g) {
   const a = g.ai;
   const rows = [];
-  if (g.tier) rows.push([t('直接定') === t(tierLabels[g.tier]) ? t('确认') : t('需验证'), t(tierLabels[g.tier])]);
+  if (g.tier) rows.push([t('核验方式'),t(tierLabels[g.tier])]);
+  if (a?.planningGroup) rows.push([t('整理分组'),a.planningGroup]);
+  const relation = a?.relation || g.relation;
+  const relations = new Map([['theme','同一主题'],['multi-version','同一作品的不同版本'],
+    ['episode-complement','同一作品的分集'],['cross-layer-dup','重复的两份'],['form-cluster','来源相同的一批']]);
+  if (relation) rows.push([t('关系'),t(relations.get(relation) || String(relation))]);
   if (g.why) rows.push([t('归组依据'),g.why]);
-  if (g.suggest.reason) rows.push([t('规则依据'),t(g.suggest.reason)]);
+  if (g.suggest.reason && g.status !== 'conflict') rows.push([t(g.status === 'pending' && !a ? '规则线索' : '去向依据'),t(g.suggest.reason)]);
   if (Array.isArray(g.suggest.evidence)) for (const e of g.suggest.evidence) rows.push([t('证据'),e]);
   if (a) {
     rows.push([t('猜想'),a.hypothesis],[t('验证'),a.verification?.method],[t('发现'),a.verification?.findings]);
     if (Array.isArray(a.verification?.disproved) && a.verification.disproved.length)
       rows.push([t('推翻'),a.verification.disproved.join('；')]);
     const c = a.confirmation;
-    if (c) rows.push([t('确认'),[c.holds === true ? t('站得住') : c.holds === false ? t('站不住') : t('未确认'),c.why,c.confidence].filter(Boolean).join(' · ')],[t('剩余风险'),c.residualRisk]);
+    if (c) rows.push([t('确认'),[c.holds === true ? t('站得住') : c.holds === false ? t('站不住') : t('未确认'),c.why,({high:t('高置信度'),medium:t('中等置信度'),low:t('低置信度')})[c.confidence] || c.confidence].filter(Boolean).join(' · ')],[t('剩余风险'),c.residualRisk]);
   }
   return rows.filter(([,value]) => value).map(([title,value]) => `<div><strong>${title}</strong>　${esc(value)}</div>`).join('');
 }
@@ -493,6 +528,13 @@ function guidanceLine(g) {
     const suggestion = g.rename.newName
       ? `<strong>${esc(t('建议改名：{before} → {after}',{before:g.name,after:g.rename.newName}))}</strong>` : '';
     return [suggestion,g.rename.issue ? `<span>${esc(t(g.rename.issue))}</span>` : ''].filter(Boolean).join(' ');
+  }
+  const messages = {conflict:'AI 意见冲突，等待主代理裁决',boundary:'单元边界待核实',stale:'依据已变化，需重新核实',
+    pending:'等待 AI 核实去向',user:'需要你选择去向'};
+  const status = g.keys.some(k => invalidatedPlaces.has(k) && !places.has(k)) ? 'stale' : g.status;
+  if (Object.hasOwn(messages,status)) {
+    const note = status === 'conflict' ? '' : g.ai?.confirmation?.residualRisk || (status === 'user' && g.suggest.reason);
+    return `<strong class="flag-${status}">${esc(t(messages[status]))}</strong>${note ? esc(t(note)) : ''}`;
   }
   const rec = g.suggest.target ? (g.suggest.target === KEEP ? null : label(g.suggest.target)) : g.suggest.label;
   const parts = [];
@@ -509,6 +551,7 @@ function visibleGroups() {
     const {count} = state(g);
     if (filterTarget) return g.keys.some(k => places.get(k) === filterTarget);
     if (query) return g._hay.includes(query);
+    if (currentTab === 'user') return g.status === 'user' || !g.status;
     if (currentTab === 'decide') return needsDecision(g);
     if (currentTab === 'moves') return isSuggestedMove(g);
     if (currentTab === 'linked') return count > 0;
@@ -528,7 +571,18 @@ function advanceFocus(afterId) {
   const next = tail.find(g => state(g).count < g.keys.length) || tail[0];
   if (next) focusedGroupId = next.id;
 }
+function unitFacts(g,u) {
+  const item = g.facts?.get(u.source);
+  if (!item) return '';
+  const probe = item.probe, evidence = item.evidence;
+  const fields = [[t('内容'),probe?.actual?.what],[t('单元类型'),evidence?.type],
+    [t('单元依据'),probe?.unit_why || evidence?.reason],[t('核实方式'),evidence?.verified_by],
+    [t('依赖'),evidence?.dependencies || probe?.dependencies]];
+  return fields.filter(([,v]) => v && (!Array.isArray(v) || v.length)).map(([k,v]) =>
+    `<div class="meta"><b>${esc(k)}</b>　${esc(typeof v === 'object' ? JSON.stringify(v) : v)}</div>`).join('');
+}
 function renderDetailsBody(g) {
+  if (!g.facts) g.facts = new Map((g.roundOne || []).flatMap(item => item.members.map(path => [path,item])));
   if (g.rename) return `<div class="evidence">${reason(g) || t('暂无判断依据。')}</div>`;
   const limit = unitLimits.get(g.id) ?? 30;
   const slice = g.units.slice(0, limit);
@@ -537,10 +591,11 @@ function renderDetailsBody(g) {
     const target = places.get(u.key);
     const portFill = target === KEEP ? ' filled-keep' : target ? ' filled' : '';
     return `<div class="unit" ${sourceAttrs(g.id,u.key)}>
-      <div>${esc(u.label)}</div>
-      <div class="meta">${u.source ? '' : t('仅复核 · ')}${target ? esc('→ ' + label(target)) : t('保持原位')}</div>
+      <div>${esc(u.relative || u.label)}</div>
+      ${unitFacts(g,u)}
+      <div class="meta">${u.source ? '' : t('仅复核 · ')}${target ? esc('→ ' + label(target)) : t('未安排')}</div>
       ${target ? `<button type="button" class="unlink" data-action="unlink" ${sourceAttrs(g.id,u.key)}>${t('取消')}</button>` : ''}
-      <button type="button" class="port source-port${portFill}" data-source ${sourceAttrs(g.id,u.key)} aria-label="${esc(t('从 {name} 连线',{name:u.label}))}"></button>
+      <button type="button" class="port source-port${portFill}" data-source ${sourceAttrs(g.id,u.key)} aria-label="${esc(t('从 {name} 连线',{name:u.relative || u.label}))}"></button>
     </div>`;
   }).join('');
   const moreUnits = left > 0
@@ -553,7 +608,9 @@ function renderGroup(g, listLen) {
   const isFocused = g.id === focusedGroupId;
   const isFullLinked = s.count === g.keys.length;
   const isOpen = openGroups.has(g.id);
-  const canAccept = g.suggest.target && g.suggest.target !== KEEP && targets.has(g.suggest.target) && s.count < g.keys.length;
+  const canAccept = g.batchEligible && recommended(g) && s.count < g.keys.length;
+  const origin = g.origins.length > 1 ? t('跨 {count} 个目录',{count:g.origins.length}) :
+    (g.origins[0] && g.origins[0] !== '.' ? g.origins[0] : g.node.name);
   let statusBadge = '';
   if (g.rename && s.target) {
     statusBadge = `<span class="badge linked">${esc(t(s.target === KEEP ? '保持原位' : '已安排改名'))}</span>`;
@@ -571,6 +628,7 @@ function renderGroup(g, listLen) {
   if (isFocused) cardClasses.push('focused');
   if (s.count) cardClasses.push(s.target === KEEP ? 'is-keep' : 'is-linked');
   if (groupHasConflict(g)) cardClasses.push('conflict-card');
+  if (!s.count && verified(g)) statusBadge = `<span class="badge linked">${t('AI 已核实')}</span>`;
   const actionsHtml = [];
   if (g.rename && !s.count) {
     if (g.rename.target) actionsHtml.push(`<button type="button" class="card-btn accept-btn" data-action="approve-rename" ${sourceAttrs(g.id)}>${esc(t('确认改名'))}</button>`);
@@ -583,7 +641,7 @@ function renderGroup(g, listLen) {
   }
   return `<article class="${cardClasses.join(' ')}" data-card="${esc(g.id)}">
     <div class="card-top">
-      <div class="card-title-wrap"><h3>${esc(g.name)}</h3><span class="meta">${esc(g.node.name)} · ${t('{count} 项',{count:g.count})}</span></div>
+      <div class="card-title-wrap"><h3>${esc(g.name)}</h3><span class="meta">${esc(origin)} · ${t('{count} 项',{count:g.count})}</span></div>
       ${statusBadge}
     </div>
     <div class="guidance">${guidanceLine(g)}</div>
@@ -610,12 +668,14 @@ function renderLeft() {
     ? `<button type="button" class="load-more-btn" data-action="more-groups">${esc(t('显示更多分组（剩余 {count} 组）',{count:leftRem}))}</button>` : '';
   $('left').innerHTML = slice.length ? slice.map(g => renderGroup(g, list.length)).join('') + moreBtn : `<p class="empty">${emptyMsg}</p>`;
   const counts = {
+    user: groups.filter(needsUser).length,
     decide: groups.filter(g => needsDecision(g) && state(g).count < g.keys.length).length,
     moves: groups.filter(isSuggestedMove).length,
     linked: groups.filter(g => state(g).count > 0).length,
     all: groups.length,
   };
-  const tabLabels = {decide:'待确认',moves:'建议移动',linked:'已安排',all:'全部'};
+  $('viewTabs').querySelector('[data-tab="user"]').hidden = !groups.some(g => g.status === 'user' || !g.status);
+  const tabLabels = {user:'需你选择',decide:'待确认',moves:'建议移动',linked:'已安排',all:'全部'};
   for (const btn of $('viewTabs').querySelectorAll('.tab')) {
     const id = btn.dataset.tab;
     btn.setAttribute('aria-selected', String(currentTab === id && !query && !filterTarget));
@@ -627,8 +687,8 @@ function renderRight() {
   const counts = new Map();
   for (const target of places.values()) counts.set(target,(counts.get(target) || 0)+1);
   const focused = byGroup.get(active?.group || focusedGroupId);
-  const cands = !query && focused ? getCandidates(focused) : {primary:null, alts:[]};
-  const elevated = new Set([cands.primary, ...cands.alts].filter(Boolean));
+  const primary = !query && recommended(focused);
+  const elevated = new Set(primary ? [primary] : []);
 
   function row(target, opts={}) {
     const count = counts.get(target.path);
@@ -665,9 +725,7 @@ function renderRight() {
 
   const html = [];
   if (!query && elevated.size) {
-    const recRows = [];
-    if (cands.primary) recRows.push(row(targets.get(cands.primary), {tag:'primary'}));
-    for (const alt of cands.alts) recRows.push(row(targets.get(alt), {tag:'alt'}));
+    const recRows = [row(targets.get(primary), {tag:'primary'})];
     html.push(`<div class="rec-box"><div class="section-label ai-head"><span>${esc(t('推荐目标'))}</span><span class="for-pill" title="${esc(focused.name)}">${esc(t('针对：{name}',{name:focused.name}))}</span></div>${recRows.join('')}</div>`);
   }
 
@@ -700,14 +758,99 @@ function renderRight() {
   html.push(`<form class="new-target-form" id="newTargetForm"><input id="newTargetInput" type="text" placeholder="${esc(t('新建目录（如 学习/编程）…'))}" aria-label="${esc(t('新建目录（如 学习/编程）…'))}"><button type="submit">${esc(t('添加'))}</button></form>`);
   $('right').innerHTML = html.join('');
 }
+function batchCandidates() {
+  // This global action skips whole groups even when only one member was explicitly assigned.
+  const candidates = groups.filter(g => g.batchEligible && recommended(g) && !state(g).count);
+  if (!candidates.length) return [];
+  const draft = new Map(places);
+  for (const g of candidates) for (const k of g.keys) draft.set(k,g.suggest.target);
+  const conflicts = computeConflicts(plannedActions(draft));
+  return candidates.filter(g => g.suggest.target === KEEP || !g.units.some(u => conflicts.has(normalizePath(u.source))));
+}
+$('batch').onclick = () => {
+  const list = batchCandidates();
+  if (!list.length) return;
+  snapshot();
+  for (const g of list) for (const k of g.keys) places.set(k,g.suggest.target);
+  active = pointer = null;
+  selectionNotice = t('已将 {count} 组加入草稿，可撤销。文件未变动。',{count:list.length});
+  save(); refresh();
+};
+
+function openOverview(title,html) {
+  $('overviewTitle').textContent = t(title);
+  $('overviewBody').innerHTML = html;
+  $('overview').showModal();
+  $('overviewBody').scrollTop = 0;
+}
+$('byTarget').onclick = () => {
+  const sections = new Map();
+  for (const g of groups) {
+    const entries = g.units.length ? g.units : [{key:g.id,label:g.name}];
+    for (const u of entries) {
+      const chosen = places.get(u.key), dest = chosen || recommended(g);
+      const name = !dest ? t('未安排') : g.rename && dest !== KEEP ? t('已安排改名') : label(dest);
+      const key = dest || '';
+      if (!sections.has(key)) sections.set(key,{name,items:[]});
+      const status = !dest ? '' : !chosen ? t('AI 建议') : dest !== KEEP && !u.sourceWitness ? t('仅复核') : t('已安排');
+      const detail = [g.ai?.planningGroup,status].filter(Boolean).join(' · ');
+      const path = (u.relative || u.label) + (g.rename && dest && dest !== KEEP ? ' → ' + g.rename.newName : '');
+      sections.get(key).items.push(`<button class="locate" data-locate="${esc(g.id)}"><span>${esc(path)}</span><small>${esc(detail)}</small></button>`);
+    }
+  }
+  const body = [...sections.values()].map(({name,items}) =>
+    `<section class="destination"><h3>${esc(name)} · ${items.length}</h3>${items.join('')}</section>`).join('');
+  openOverview('按去向查看',`<p class="meta">${t('优先显示草稿，其余显示已核实建议。点击来源返回卡片。')}</p>` + (body || t('没有匹配的分组。')));
+};
+$('overviewBody').onclick = event => {
+  const item = event.target.closest('[data-locate]');
+  if (!item) return;
+  $('overview').close();
+  active = pointer = filterTarget = null;
+  currentTab = 'all';
+  $('groupSearch').value = '';
+  focusedGroupId = item.dataset.locate;
+  openGroups.add(focusedGroupId);
+  refresh();
+  $('left').querySelector('.focused')?.scrollIntoView({block:'center'});
+};
+function changeTree(paths) {
+  const tree = new Map();
+  paths.forEach((parts,index) => {
+    let level = tree;
+    for (const part of parts.slice(0,-1)) {
+      if (!level.has(part)) level.set(part,new Map());
+      level = level.get(part);
+    }
+    // Keep separate leaves, including draft moves with the same basename.
+    level.set(index,parts.at(-1));
+  });
+  const branch = level => '<ul>' + [...level].map(([key,value]) => typeof key === 'number'
+    ? `<li><b>${key+1}</b> ${esc(value)}</li>`
+    : `<li><strong>${esc(key)}/</strong>${branch(value)}</li>`).join('') + '</ul>';
+  return branch(tree);
+}
+$('compare').onclick = () => {
+  const actions = plannedActions();
+  const relative = path => path.slice(DATA.root.length).split(rootSep).filter(Boolean);
+  const before = actions.map(a => relative(a.row[1]));
+  const after = actions.map((a,i) => a.row[0] === 'rename' ? relative(a.target) : [...relative(a.target),before[i].at(-1)]);
+  const names = new Set(after.map(parts => normalizePath(parts.join('/'))));
+  const note = names.size < after.length ? `<p class="flag-conflict">${t('目标有同名项，最终名称请核对预演。')}</p>` : '';
+  const body = actions.length ? `<p class="meta">${t('仅列草稿中的移动和改名，编号对应同一来源。最终路径以预演为准。')}</p>${note}
+    <div class="trees"><section><h3>${t('整理前')}</h3>${changeTree(before)}</section>
+    <section><h3>${t('预计整理后')}</h3>${changeTree(after)}</section></div>` : t('先将移动或改名加入草稿。');
+  openOverview('整理前后',body);
+};
 function refresh() {
-  currentConflicts = computeConflicts();
+  const actions = plannedActions();
+  currentConflicts = computeConflicts(actions);
   if (filterTarget && ![...places.values()].includes(filterTarget)) filterTarget = null;
   renderLeft(); renderRight();
   let keepCount = 0;
   for (const target of places.values()) if (target === KEEP) keepCount++;
-  const renameCount = [...renameChoices].filter(([key,choice]) => choice.token && places.get(key) === choice.token).length;
-  const moveCount = places.size - keepCount - renameCount;
+  const moveCount = actions.filter(a => a.row[0] === 'move').length;
+  const renameCount = actions.length - moveCount;
   const undecided = groups.filter(g => needsDecision(g) && state(g).count < g.keys.length).length;
   $('decideMetric').className = 'metric-pill ' + (undecided ? 'warn' : 'ok');
   $('decideMetric').textContent = undecided ? t('{count} 组待确认',{count:undecided}) : t('待确认项已处理完');
@@ -722,6 +865,10 @@ function refresh() {
   const propCount = Object.keys(DATA.proposedCategories).length;
   $('proposalsButton').hidden = !propCount;
   $('proposalsButton').textContent = t('候选类别 {count}',{count:propCount});
+  const batch = batchCandidates();
+  $('batch').hidden = !batch.length;
+  $('batch').textContent = t('全部采用到草稿 · {count} 组',{count:batch.length});
+  $('batch').title = t('仅采用已核实且未手动安排的整组建议，包含保留原位。');
   const actionCount = moveCount + renameCount;
   const reviewLabel = LIVE ? ['查看预演', '查看预演（{count} 项）'] : ['导出计划', '导出计划 ({count})'];
   $('reviewButton').textContent = t(reviewLabel[Number(actionCount > 0)], {count:actionCount});
@@ -738,11 +885,16 @@ function refresh() {
 }
 function connectSource() {
   if (active) return active;
+  if (compact.matches) return null;
   const g = byGroup.get(focusedGroupId);
   if (g && !g.rename && state(g).count < g.keys.length) return {group: g.id, unit: ''};
   return null;
 }
+const compact = matchMedia('(max-width: 740px)');
+compact.addEventListener('change',() => {markActive(); scheduleDraw();});
+$('backToCards').onclick = () => {active = pointer = null; markActive();};
 function markActive() {
+  $('board').classList.toggle('picking',Boolean(active && !pointer));
   for (const port of $('left').querySelectorAll('[data-source]')) {
     const selected = active && port.dataset.group === active.group && (port.dataset.unit || '') === active.unit;
     port.classList.toggle('active',!!selected);
@@ -757,6 +909,8 @@ function markActive() {
   }
   $('right').classList.toggle('can-connect', Boolean(connectSource()));
   $('hint').textContent = active ? (active.override ? t('改选模式：点击右侧新目标将替换整组去向，确认后生效（Esc 取消）。') : t('已选中来源，点击右侧目标目录即可连接（Esc 取消）。')) : (selectionNotice || t(defaultHint));
+  if (compact.matches && !selectionNotice) $('hint').textContent = active
+    ? t('为「{name}」选择去向',{name:byGroup.get(active.group)?.units.find(u=>u.key===active.unit)?.relative || byGroup.get(active.group)?.name}) : t('点卡片右侧圆点选择去向。未安排的项目留在原处。');
   selectionNotice = '';
 }
 function cancelHiddenSelection() {
@@ -924,7 +1078,7 @@ function draw() {
     }
   } else {
     const guided = byGroup.get(active?.group || focusedGroupId);
-    if (guided && !pointer?.moved && state(guided).count === 0 && guided.suggest.target && guided.suggest.target !== KEEP) {
+    if (recommended(guided) && !pointer?.moved && state(guided).count === 0 && guided.suggest.target && guided.suggest.target !== KEEP) {
       const a = point(ports.get(guided.id), left), b = point(ends.get(guided.suggest.target), right);
       if (a && b && !a.offscreen && !b.offscreen) {
         layer.append(svg('path', {d: curve([a.x+6,a.y], [b.x-7,b.y]), class: 'wire suggest-wire', 'marker-end':'url(#arr-suggest)'}));
@@ -963,7 +1117,7 @@ function stepDragScroll() {
 }
 $('left').addEventListener('pointerdown',event => {
   const port = event.target.closest('[data-source]');
-  if (!port || event.button !== 0) return;
+  if (!port || event.button !== 0 || compact.matches) return;
   event.preventDefault();
   const prior = active;
   active = {group:port.dataset.group,unit:port.dataset.unit || ''};
@@ -1087,7 +1241,7 @@ $('left').addEventListener('click',event => {
       return;
     }
     if (button.dataset.action === 'jump-target') { jumpToTarget(button.dataset.dest); return; }
-    if (button.hasAttribute('data-source') && event.detail === 0) {
+    if (button.hasAttribute('data-source') && (event.detail === 0 || compact.matches)) {
       active = {group:button.dataset.group,unit:button.dataset.unit || ''};
       focusedGroupId = active.group;
       renderRight(); markActive(); scheduleDraw();
@@ -1191,7 +1345,7 @@ function collectReview() {
     const entries = g.units.length ? g.units : [{key:g.id,label:g.name,source:null}];
     for (const u of entries) {
       const target = places.get(u.key);
-      const display = `${g.node.name} / ${g.name} / ${u.label}`;
+      const display = u.relative || `${g.name} · ${u.label}`;
       if (!target) pending.push(display);
       else if (target === KEEP) kept.push(display);
       else if (!u.source || !u.sourceWitness) reviewOnly.push(`${display} → ${label(target)}`);
@@ -1230,7 +1384,7 @@ function showReview() {
   $('downloadActions').disabled = !exportRows.length;
   const changed = [];
   for (const g of groups) {
-    if (g.rename) continue;
+    if (g.rename || ['conflict','stale','boundary','user'].includes(g.status)) continue;
     const proposedKey = g.suggest.target;
     const proposed = proposedKey ? label(proposedKey) : g.suggest.label;
     if (!proposed) continue;
@@ -1242,7 +1396,7 @@ function showReview() {
       if (proposedKey ? target !== proposedKey : chosen !== proposed) changed.push({g,u,proposed,chosen});
     }
   }
-  $('correctionRows').innerHTML=changed.map(({g,u,proposed,chosen})=>`<div class="correction-row" data-node-name="${esc(g.node.name)}" data-group-name="${esc(g.name)}" data-unit-name="${esc(u.label)}"><strong>${esc(g.name)} · ${esc(u.label)}</strong><label>${t('这是什么')} <input data-correction="what" aria-label="${esc(t('{name}：这是什么',{name:u.label}))}"></label><label>${t('建议去向')} <input data-correction="proposed" value="${esc(proposed)}"></label><label>${t('已选去向')} <input data-correction="chosen" value="${esc(chosen)}"></label></div>`).join('') || `<p>${t('目前没有与建议不同的改选项。')}</p>`;
+  $('correctionRows').innerHTML=changed.map(({g,u,proposed,chosen})=>`<div class="correction-row" data-node-name="${esc(u.relative?.split('/').slice(0,-1).join('/') || g.node.name)}" data-group-name="${esc(g.name)}" data-unit-name="${esc(u.label)}"><strong>${esc(g.name)} · ${esc(u.relative || u.label)}</strong><label>${t('这是什么')} <input data-correction="what" aria-label="${esc(t('{name}：这是什么',{name:u.relative || u.label}))}"></label><label>${t('建议去向')} <input data-correction="proposed" value="${esc(proposed)}"></label><label>${t('已选去向')} <input data-correction="chosen" value="${esc(chosen)}"></label></div>`).join('') || `<p>${t('目前没有与建议不同的改选项。')}</p>`;
   $('downloadCorrections').disabled=!changed.length;
   $('review').showModal();
 }
@@ -1327,6 +1481,7 @@ window.foPending = () => groups.filter(g => state(g).count < g.keys.length).map(
 function applyLanguage(next) {
   language = next;
   document.documentElement.lang = language;
+  /*REPORT_LANGUAGE*/
   $('language').value = language;
   for (const element of document.querySelectorAll('[data-i18n]')) {
     element.textContent = t(element.dataset.i18n);

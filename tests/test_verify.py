@@ -234,6 +234,116 @@ class TestVerifyCases(unittest.TestCase):
                                     env=env, capture_output=True, encoding='utf-8')
             self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)
 
+    def test_verify_sample_and_score_cli_json_safety_and_validation(self):
+        from safety import MARKER_FIELDS, encode_tsv
+
+        with tempfile.TemporaryDirectory(prefix='.organizer-test-', dir=HERE.parent) as tmp:
+            base = Path(tmp)
+            root = base / 'root'
+            state = root / '_organize'
+            protected = root / 'NoTouch'
+            state.mkdir(parents=True)
+            protected.mkdir(parents=True)
+            markers = [{'path': str(protected), 'kind': 'NO_TOUCH', 'by': 'user', 'note': '-', 'ts': '-'}]
+            (state / 'markers.tsv').write_bytes(encode_tsv(markers, MARKER_FIELDS))
+
+            node = {'path': str(root / 'Incoming'), 'groups': []}
+            for index, name in enumerate(('correct', 'wrong', 'missed', 'uncertain', 'blank')):
+                mode = 'keep' if name in ('missed', 'uncertain') else 'move'
+                node['groups'].append({
+                    'id': f'g{index}',
+                    'name': name,
+                    'units': [str(root / 'Incoming' / f'{name}.txt')],
+                    'suggest': {'mode': mode, 'target': str(root / 'Docs'), 'needsCheck': mode == 'keep'},
+                })
+            snapshot_path = state / 'decisions.json'
+            snapshot_path.write_text(json.dumps({'root': str(root), 'nodes': [node]}), encoding='utf-8')
+
+            cmd = [sys.executable, '-B', str(CORE.parent / 'tidy_file_tree.py'), 'verify']
+            env = dict(os.environ, LOCALAPPDATA=str(base / 'local'),
+                       XDG_STATE_HOME=str(base / 'state'), PYTHONIOENCODING='utf-8')
+
+            # stdout JSON without --out, repeatable with same seed
+            first = subprocess.run([*cmd, 'sample', str(snapshot_path), '--count', '5', '--seed', '3'],
+                                   env=env, capture_output=True, encoding='utf-8')
+            self.assertEqual(first.returncode, 0, first.stderr)
+            second = subprocess.run([*cmd, 'sample', str(snapshot_path), '--count', '5', '--seed', '3'],
+                                    env=env, capture_output=True, encoding='utf-8')
+            self.assertEqual(second.returncode, 0, second.stderr)
+            sample_data = json.loads(first.stdout)
+            self.assertEqual(sample_data, json.loads(second.stdout))
+            self.assertEqual(sample_data['version'], 1)
+            self.assertEqual(len(sample_data['rows']), 5)
+            self.assertTrue(all('suggest' not in row for row in sample_data['rows']))
+
+            # safe write to new --out file, and refuse overwriting existing file
+            sample_out = base / 'sample.json'
+            written = subprocess.run(
+                [*cmd, 'sample', str(snapshot_path), '--count', '5', '--seed', '3', '--out', str(sample_out)],
+                env=env, capture_output=True, encoding='utf-8',
+            )
+            self.assertEqual(written.returncode, 0, written.stderr)
+            self.assertEqual(json.loads(written.stdout), sample_data)
+            self.assertEqual(json.loads(sample_out.read_text(encoding='utf-8')), sample_data)
+
+            original_bytes = sample_out.read_bytes()
+            overwrite = subprocess.run(
+                [*cmd, 'sample', str(snapshot_path), '--count', '5', '--seed', '3', '--out', str(sample_out)],
+                env=env, capture_output=True, encoding='utf-8',
+            )
+            self.assertNotEqual(overwrite.returncode, 0)
+            self.assertEqual(sample_out.read_bytes(), original_bytes)
+
+            # refuse writing into protected path and reject invalid count
+            blocked = subprocess.run(
+                [*cmd, 'sample', str(snapshot_path), '--count', '5', '--seed', '0',
+                 '--out', str(protected / 'sample.json')],
+                env=env, capture_output=True, encoding='utf-8',
+            )
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertFalse((protected / 'sample.json').exists())
+
+            bad_count_out = base / 'never_created.json'
+            bad_count = subprocess.run(
+                [*cmd, 'sample', str(snapshot_path), '--count', '0', '--seed', '0', '--out', str(bad_count_out)],
+                env=env, capture_output=True, encoding='utf-8',
+            )
+            self.assertNotEqual(bad_count.returncode, 0)
+            self.assertFalse(bad_count_out.exists())
+
+            # label sample and score via verify score -> JSON on stdout
+            labeled = json.loads(sample_out.read_text(encoding='utf-8'))
+            for row in labeled['rows']:
+                name = row['group']
+                if name != 'blank':
+                    row.update(
+                        expectedMode='uncertain' if name == 'uncertain' else 'move',
+                        expectedTarget='Other' if name == 'wrong' else 'Docs',
+                        reviewSeconds=10,
+                    )
+            labeled_path = base / 'labeled.json'
+            labeled_path.write_text(json.dumps(labeled, ensure_ascii=False, indent=2), encoding='utf-8')
+
+            scored = subprocess.run([*cmd, 'score', str(snapshot_path), str(labeled_path)],
+                                    env=env, capture_output=True, encoding='utf-8')
+            self.assertEqual(scored.returncode, 0, scored.stderr)
+            report = json.loads(scored.stdout)
+            self.assertEqual([report[k] for k in ('correct', 'wrongMove', 'missedMove', 'uncertain', 'unlabeled')],
+                             [1, 1, 1, 1, 1])
+            self.assertEqual(report['medianReviewSeconds'], 10)
+            self.assertEqual(len(report['disagreements']), 2)
+
+            # score rejects invalid sample input
+            bad_sample = base / 'bad_sample.json'
+            bad_sample.write_text(json.dumps({
+                'version': 1,
+                'rows': [{'id': labeled['rows'][0]['id'], 'expectedMode': 'move', 'expectedTarget': '../escape'}],
+            }), encoding='utf-8')
+            bad_score = subprocess.run([*cmd, 'score', str(snapshot_path), str(bad_sample)],
+                                       env=env, capture_output=True, encoding='utf-8')
+            self.assertNotEqual(bad_score.returncode, 0)
+            self.assertIn('无法完成验证', bad_score.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

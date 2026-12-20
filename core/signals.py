@@ -25,7 +25,7 @@ import re
 import sys
 from collections import Counter
 from datetime import datetime
-from safety import SafetyError, assert_no_links, is_reparse
+from safety import SafetyError, assert_no_links
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -60,75 +60,58 @@ def bucket(ext):
     return "other"
 
 
-def scan(path, max_items=None):
+def _entries(path, root, protection):
+    from executor import scan_entry
     assert_no_links(path)
-    out = []
-    try:
-        with os.scandir(path) as it:
-            for e in it:
-                try:
-                    isdir = e.is_dir(follow_symlinks=False)
-                    st = e.stat(follow_symlinks=False)
-                    reparse = is_reparse(e.path)
-                    out.append({
-                        "name": e.name, "dir": isdir,
-                        "size": 0 if isdir else st.st_size,
-                        "mtime": st.st_mtime, "ctime": st.st_ctime,
-                        "reparse": reparse,
-                    })
-                except OSError:
-                    raise
-                if max_items is not None and len(out) >= max_items:
-                    raise SafetyError('扫描达到上限，结果不完整')
-    except OSError:
-        raise
-    return out
+    with os.scandir(path) as it:
+        for item in it:
+            is_dir, reason = scan_entry(item, root, protection)
+            if reason != 'internal':
+                yield item, is_dir, reason
+
+
+def _scan(path, protection, max_items=None):
+    entries = []
+    protected_seen = False
+    for item, is_dir, reason in _entries(path, path, protection):
+        if reason:
+            protected_seen = True
+            continue
+        st = item.stat(follow_symlinks=False)
+        entries.append({'name': item.name, 'dir': is_dir,
+                        'size': 0 if is_dir else st.st_size,
+                        'mtime': st.st_mtime, 'ctime': st.st_ctime, 'reparse': False})
+        if max_items is not None and len(entries) >= max_items:
+            raise SafetyError('扫描达到上限，结果不完整')
+    return entries, protected_seen
+
+
+def scan(path, max_items=None):
+    from scan_tree import scan_protection
+    root, protection = scan_protection(path)
+    return _scan(str(root), protection, max_items)[0]
 
 
 def subtree_size(path, limit=None, protection=None):
-    assert_no_links(path)
     if protection is None:
         from scan_tree import scan_protection
-        root, protection = scan_protection(path)
-        path = str(root)
-    from safety import (block_kind, is_system_attr, is_system_protected_file,
-                        nested_verdict)
+        path, protection = scan_protection(path)
     from executor import guard
-    total = n = 0
-    try:
-        def fail(error):
-            raise error
-        for dp, dns, fns in os.walk(path,onerror=fail):
-            kept = []
-            for dn in dns:
-                child = os.path.join(dp, dn)
-                try:
-                    marker = block_kind(child, protection.markers) if protection.markers else None
-                    if marker or is_reparse(child) or is_system_attr(child):
-                        continue
-                    guard(child, path, protection, allow_container=True)
-                    kept.append(dn)
-                except (OSError, SafetyError):
-                    continue
-            dns[:] = kept
-            for fn in fns:
-                try:
-                    child = os.path.join(dp, fn)
-                    marker = block_kind(child, protection.markers) if protection.markers else None
-                    if (marker or is_reparse(child) or is_system_attr(child)
-                            or is_system_protected_file(child)
-                            or not nested_verdict(child, allow_cache_cleanup=protection.allow_cache_cleanup,
-                                                  nested_rules=protection.nested_rules)[0]):
-                        continue
-                    total += os.path.getsize(child)
-                    n += 1
-                except OSError:
-                    raise
-                if limit is not None and n >= limit:
-                    raise SafetyError('统计达到上限，结果不完整')
-    except OSError:
-        raise
-    return total, n
+    guard(path, path, protection, allow_root=True, allow_container=True)
+    total = count = 0
+    pending = [path]
+    while pending:
+        for item, is_dir, reason in _entries(pending.pop(), path, protection):
+            if reason:
+                continue
+            if is_dir:
+                pending.append(item.path)
+                continue
+            total += item.stat(follow_symlinks=False).st_size
+            count += 1
+            if limit is not None and count >= limit:
+                raise SafetyError('统计达到上限，结果不完整')
+    return total, count
 
 
 # ═══ A. 结构绑定：命中说明内部不可拆 ═══
@@ -351,17 +334,18 @@ def sig_nested_dup(entries, base, protection=None):
         return {"nested-same-name": False}
 
     inner = os.path.join(base, inner_name)
-    try:
-        assert_no_links(inner)
-        if protection is not None:
-            from executor import guard
-            guard(inner, base, protection, allow_container=True)
-        with os.scandir(inner) as it:
-            inner_items = list(it)
-    except OSError:
-        inner_items = []
-    inner_files = sum(1 for e in inner_items if e.is_file(follow_symlinks=False))
-    inner_dirs = len(inner_items) - inner_files
+    if protection is None:
+        from scan_tree import scan_protection
+        _, protection = scan_protection(base)
+    from executor import guard
+    guard(inner, base, protection, allow_container=True)
+    inner_files = inner_dirs = 0
+    for _, is_dir, reason in _entries(inner, base, protection):
+        if not reason:
+            if is_dir:
+                inner_dirs += 1
+            else:
+                inner_files += 1
 
     outer_files = len([e for e in entries if not e["dir"]])
     return {
@@ -387,52 +371,14 @@ def analyze(path, *, totals=False):
         # Reuse the scan tree's vetted protection context (including markers
         # inherited from parent roots) before observing any entries.
         from scan_tree import scan_protection
-        from safety import (block_kind, is_system_attr,
-                            is_system_protected_file, nested_verdict)
-        from executor import guard
         root, protection = scan_protection(path)
         path = str(root)
-        entries = []
-        protected_seen = False
-        with os.scandir(path) as it:
-            for item in it:
-                if item.name.casefold() == '_organize':
-                    continue
-                try:
-                    marker = block_kind(item.path, protection.markers) if protection.markers else None
-                    if marker == 'SECRET':
-                        protected_seen = True
-                        continue
-                    isdir = item.is_dir(follow_symlinks=False)
-                    if isdir:
-                        if marker or is_reparse(item.path) or is_system_attr(item.path):
-                            protected_seen = True
-                            continue
-                        try:
-                            guard(item.path, path, protection, allow_container=True)
-                        except SafetyError:
-                            protected_seen = True
-                            continue
-                    elif (marker or not item.is_file(follow_symlinks=False)
-                          or is_reparse(item.path) or is_system_attr(item.path)
-                          or is_system_protected_file(item.path)
-                          or not nested_verdict(item.path, allow_cache_cleanup=protection.allow_cache_cleanup,
-                                                nested_rules=protection.nested_rules)[0]):
-                        protected_seen = protected_seen or bool(marker or is_reparse(item.path)
-                            or is_system_attr(item.path) or is_system_protected_file(item.path))
-                        continue
-                    st = item.stat(follow_symlinks=False)
-                    entries.append({'name': item.name, 'dir': isdir,
-                                    'size': 0 if isdir else st.st_size,
-                                    'mtime': st.st_mtime, 'ctime': st.st_ctime,
-                                    'reparse': is_reparse(item.path)})
-                except (OSError, SafetyError):
-                    raise
+        entries, protected_seen = _scan(path, protection)
         size = nfiles = None
         if totals:
             size, nfiles = subtree_size(path, protection=protection)
     except (OSError,SafetyError):
-        return {'path':path,'dir_name':os.path.basename(path),'empty':None,
+        return {'path':None,'dir_name':'[不可用]','empty':None,
                 'complete':False,'error':'无法完整读取目录；不能据此判断为空','signals':{}}
     protected_only = not entries and protected_seen
     r = {"path": path, "dir_name": os.path.basename(path.rstrip(os.sep)),
@@ -457,8 +403,8 @@ def analyze(path, *, totals=False):
             r["signals"][f"_err_{fn.__name__}"] = str(e)
     try:
         r["signals"].update(sig_nested_dup(entries, path, protection))
-    except Exception as e:
-        r["signals"]["_err_sig_nested_dup"] = str(e)
+    except (OSError, SafetyError):
+        r.update(complete=False, error='无法完整读取嵌套目录')
     return r
 
 
@@ -542,12 +488,7 @@ def main():
     as_json = "--json" in sys.argv
     totals = "--size" in sys.argv
     paths = [a for a in sys.argv[1:] if not a.startswith("--")]
-    results = []
-    for p in paths:
-        if not os.path.isdir(p):
-            print(f"跳过（不是目录）: {p}")
-            continue
-        results.append(analyze(p, totals=totals))
+    results = [analyze(p, totals=totals) for p in paths]
     if as_json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
     else:

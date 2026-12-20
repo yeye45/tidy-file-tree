@@ -24,9 +24,9 @@ class CrossVolumeCase(unittest.TestCase):
         # （Journal 会因此拒绝初始化，这是对的）。
         # 也不能直接共用一个项目内目录——CI 并发跑多个 job 会互相踩。
         # 折中：建在项目目录下，但每次用独立子目录。
-        import uuid
-        slot = PROJECT / '.tidy-file-tree-cross' / uuid.uuid4().hex[:12]
-        slot.mkdir(parents=True)
+        workspace = tempfile.TemporaryDirectory(prefix='.organizer-test-cross-', dir=PROJECT)
+        self.addCleanup(workspace.cleanup)
+        slot = Path(workspace.name)
         source = tempfile.TemporaryDirectory(prefix='src-', dir=slot)
         self.addCleanup(source.cleanup)
         external = os.environ.get('TIDY_FILE_TREE_TEST_CROSS_VOLUME_DIR')

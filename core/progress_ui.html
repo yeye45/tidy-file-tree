@@ -158,6 +158,33 @@ tr:hover td{background:var(--surface-2)}
 .empty{padding:28px 18px;text-align:center;color:var(--muted);font-size:13px}
 
 .footer-note{margin-top:16px;font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}
+#journey{grid-template-columns:repeat(5,minmax(0,1fr))}
+#journey .step-val,.metric-sub{white-space:normal;overflow-wrap:anywhere}
+#journey .bar{margin-top:auto}
+#journey .step-name{font-size:15px}
+#diagnostics{margin:16px 0}
+#diagnostics summary{cursor:pointer;color:var(--muted);font-size:13px;font-weight:600;padding:8px 0}
+#diagnostics .side{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.tag.verified{background:var(--good-soft);color:var(--good)}
+.tag.conflict,.tag.stale-evidence{background:var(--danger-soft);color:var(--danger)}
+.tag.user,.tag.boundary,.tag.checking{background:var(--warn-soft);color:var(--warn)}
+@media(max-width:920px){#journey{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:680px){
+  .wrap{padding:12px}
+  #journey{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #journey .step:first-child,.metric:last-child{grid-column:1/-1}
+  #diagnostics .side{grid-template-columns:minmax(0,1fr)}
+  .head-actions{flex-wrap:wrap}
+  #searchBox{width:100%;min-width:0}
+  #folders table,#folders tbody{display:block}
+  #folders thead{display:none}
+  #folders tr{display:flex;flex-wrap:wrap;align-items:center;gap:5px 12px;border-bottom:1px solid var(--border);padding:10px}
+  #folders td{padding:0;border:0;font-size:12px;white-space:normal;overflow-wrap:anywhere}
+  #folders .dir-name{flex:1 1 50%;font-size:14px}
+  #folders td:nth-child(2){text-align:right}
+  #folders td:nth-child(3){flex-basis:100%}
+  #folders td[data-title]::before{content:attr(data-title) ' ';color:var(--muted)}
+}
 </style>
 </head>
 <body>
@@ -174,8 +201,8 @@ tr:hover td{background:var(--surface-2)}
         <span id="updatedMeta"></span>
       </div>
     </div>
+    <!--REPORT_NAV-->
     <div class="head-actions">
-      <button id="openWorkbench" type="button" hidden></button>
       <button id="refreshBtn" type="button">立即刷新</button>
       <button id="pauseBtn" type="button">暂停刷新</button>
       <select id="langSelect" aria-label="Language">
@@ -189,10 +216,10 @@ tr:hover td{background:var(--surface-2)}
   <div id="nextStepBanner" class="banner next" role="status" aria-live="polite" hidden></div>
   <div id="quarantineBanner" class="banner warn" hidden></div>
 
-  <section id="stepper" class="stepper" aria-label="Pipeline stages"></section>
+  <section id="journey" class="stepper"></section>
   <section id="metrics" class="metrics" aria-label="Key metrics"></section>
 
-  <div class="grid">
+  <div id="folders">
     <section class="card">
       <div class="card-head">
         <h2 id="nodesTitle" class="card-title">目录阶段进度</h2>
@@ -226,6 +253,10 @@ tr:hover td{background:var(--surface-2)}
       </div>
     </section>
 
+  </div>
+  <details id="diagnostics">
+    <summary id="diagnosticsTitle"></summary>
+    <section id="stepper" class="stepper" aria-label="Pipeline stages"></section>
     <aside class="side">
       <section class="card">
         <div class="card-head">
@@ -243,10 +274,12 @@ tr:hover td{background:var(--surface-2)}
         <ul id="feedList" class="feed"></ul>
       </section>
     </aside>
-  </div>
 
   <div class="footer-note">
     <span id="stateDirNote"></span>
+  </div>
+  </details>
+  <div class="footer-note">
     <span id="deleteRuleNote"></span>
   </div>
 </div>
@@ -265,9 +298,25 @@ try {
 } catch (_) {}
 
 const dict = {
-  title: ['整理实时进度', 'Live Organization Progress'],
+  title: ['整理实时进度', 'Live Organization Progress'], snapshotTitle:['整理进度','Organization progress'],
   sysBadge: ['系统盘模式 · 外置状态', 'System Drive · External State'],
-  working: ['最近有更新 · {stage}', 'Recent update · {stage}'],
+  working: ['最近有更新', 'Recent update'],
+  diagnostics:['技术详情 · 阶段、产物与动态','Technical details · Stages, artifacts and activity'],
+  prep:['准备范围','Scope'], first:['识别最小整理单元','Identify units'], second:['判断去向','Decide destinations'],
+  review:['核对方案','Review plan'], apply:['执行与记录','Apply and log'],
+  scope:['{total} 个对象 · 已保护 {p} 项','{total} items · {p} protected'],
+  units:['已识别 {units} 个单元','{units} units identified'],
+  placement:['已核实 {verified} / {groups} 组','{verified} / {groups} groups verified'],
+  actions:['动作表 {n} 项','{n} planned actions'], preview:['预演 {n} 项','{n} actions previewed'],
+  noPlan:['等待整理方案','Awaiting a plan'], noChanges:['本轮无变更','No changes'],
+  needsResolution:['待裁决','Needs review'],
+  aiConflict:['主代理需裁决分歧','Lead agent review needed'],
+  aiDetail:['{n} 组存在冲突回答，暂不采用。已核实的建议可以单独加入草稿。','{n} groups have conflicting answers. Only verified suggestions can be added in bulk.'],
+  checking:['AI 待核实','AI review pending'], checkingDetail:['还需核实 {n} 组的单元边界、证据或去向。','Check boundaries, evidence or destinations for {n} groups.'],
+  stg_verified:['去向已核实','Verified'],stg_user:['需你选择','Your choice'],stg_conflict:['AI 意见冲突','AI conflict'],
+  stg_checking:['待判断去向','Awaiting placement'],stg_boundary:['待核实边界','Check boundary'],'stg_stale-evidence':['依据已变化','Evidence changed'],
+  act_whole:['整体单元','Intact unit'],act_split:['拆分清点','Split'],act_enter:['进入子目录','Explore children'],
+  act_rename:['建议改名','Rename'],act_merge:['建议合并','Merge'],act_skip:['跳过','Skip'],act_ask:['待询问','Ask user'],
   watching: ['实时监听中', 'Watching for changes'],
   paused: ['已暂停自动刷新', 'Auto-refresh paused'],
   offline: ['静态进度快照', 'Offline progress snapshot'],
@@ -293,28 +342,32 @@ const dict = {
   s1Val: ['{done} / {total} 个目录', '{done} / {total} folders'],
   s2Val: ['{done} / {total} · {units} 个单元', '{done} / {total} · {units} units'],
   s2None: ['当前无需拆分清点', 'No split folders yet'],
-  s3Val: ['{done} / {total} · {groups} 组', '{done} / {total} · {groups} groups'],
+  s3Val: ['覆盖 {done}/{total} · 显式归组 {groups}', 'Coverage {done}/{total} · {groups} explicit groups'],
   s3None: ['等待 S2 清点结果', 'Waiting for S2 units'],
   s4Val: ['共 {total} 组 · {check} 组待拍板', '{total} groups · {check} need review'],
   s4Wait: ['等待归组完成后生成建议', 'Waiting for grouping'],
   s5Val: ['已执行 {done} 项（{batches} 批）', '{done} applied ({batches} batches)'],
+  s5Partial: ['已完成 {done}/{planned}（剩余 {rem}）', '{done}/{planned} applied ({rem} remaining)'],
+  s5Running: ['执行中 {done}/{planned}', 'Running {done}/{planned}'],
+  s5Blocked: ['已拦截 {blocked} 项', '{blocked} blocked'],
   s5Wait: ['尚未执行真实移动', 'No file moves applied yet'],
   s6Wait: ['等待核对', 'Coverage check pending'],
-  mCov: ['S6 覆盖率', 'S6 Coverage'], mCovSub: ['遗漏 {missing} 个待补节点', '{missing} node(s) missing'],
+  mCov: ['调查覆盖率', 'Scope coverage'], mCovSub: ['遗漏 {missing} 个待补节点', '{missing} node(s) missing'],
+  mCovScanError: ['目录枚举失败，覆盖率不完整', 'Directory scan failed; coverage is incomplete'],
   mCovTruncated: ['扫描达到目录上限，覆盖率不完整', 'Scan limit reached; coverage is partial'],
   mCovUnverified: ['遗漏 {missing} 个 · {unverified} 个未能逐项核对', '{missing} missing · {unverified} not verified item by item'],
   mInvalid: ['有 {n} 个无效统计字段已忽略', '{n} invalid summary field(s) ignored'],
-  mUnits: ['已清点最小单元', 'Units Counted'], mUnitsSub: ['跨 {n} 个目录归出 {g} 组', '{g} groups across {n} dirs'],
-  mCheck: ['待人工拍板', 'Needs Decision'], mCheckSub: ['AI 问答 {a}/{t} · 计划 {p} 项', 'AI {a}/{t} · Plan {p} actions'],
+  mUnits: ['最小整理单元', 'Units'], mUnitsSub: ['含 {whole} 个整体单元 · 共 {groups} 组', '{whole} intact units · {groups} groups'],
+  mCheck:['需你选择','Your choices'],mCheckSub:['另有 {n} 组待核实 · {c} 组 AI 冲突','{n} awaiting verification · {c} AI conflicts'],
   mExec: ['已执行动作', 'Applied Ops'], mExecSub: ['移动 {m} · 改名 {r} · 建目录 {k}', 'Move {m} · Rename {r} · Mkdir {k}'],
   mProt: ['已自动保护隔离', 'Protected / Isolated'], mProtSub: ['跳过 {p} 处 · SECRET {s} 处（不列路径）', '{p} skipped · {s} SECRET (redacted)'],
   nodesTitle: ['目录阶段进度', 'Folder Stage Progress'],
   nodesSub: ['共 {total} 项', '{total} items'],
-  fAll: ['全部 {n}', 'All {n}'], fPending: ['待探针 {n}', 'Pending {n}'], fWorking: ['拆解中 {n}', 'In progress {n}'], fDone: ['已完成 {n}', 'Done {n}'], fProtected: ['受保护 {n}', 'Protected {n}'],
+  fAll: ['全部 {n}', 'All {n}'], fPending: ['待识别 {n}', 'Pending {n}'], fWorking: ['待核实 {n}', 'In progress {n}'], fDone: ['已完成 {n}', 'Done {n}'], fProtected: ['受保护 {n}', 'Protected {n}'],
   searchHint: ['搜索目录名…', 'Search folders…'],
-  thDir: ['目录', 'Folder'], thStage: ['当前阶段', 'Stage'], thAction: ['S1 判定', 'S1 Action'], thUnits: ['S2 单元', 'S2 Units'], thGroups: ['S3 归组', 'S3 Groups'], thTime: ['更新时间', 'Updated'],
-  stg_pending: ['待探针', 'Pending S1'], stg_s1_done: ['S1 已定', 'S1 Done'], stg_s1_split: ['待 S2 清点', 'Needs S2'],
-  stg_s2_done: ['待 S3 归组', 'Needs S3'], stg_s3_done: ['S3 已归组', 'S3 Grouped'], stg_protected: ['受保护跳过', 'Protected'], stg_stale: ['已迁移/空', 'Moved/Gone'],
+  thDir: ['目录', 'Folder'], thStage: ['当前阶段', 'Stage'], thAction: ['单元边界', 'Boundary'], thUnits: ['单元', 'Units'], thGroups: ['涉及分组', 'Groups'], thTime: ['更新时间', 'Updated'],
+  stg_pending: ['待识别', 'Pending'], stg_s1_done: ['已识别', 'Identified'], stg_s1_split: ['待清点', 'Needs inventory'],
+  stg_s2_done: ['待核对单元', 'Check units'], stg_s3_done: ['单元已核对', 'Units checked'], stg_protected: ['受保护跳过', 'Protected'], stg_stale: ['已迁移/空', 'Moved/Gone'],
   emptyNodes: ['暂无匹配目录，AI 写入探针结果后这里会自动亮起。', 'No matching folders yet. Entries update live as probes land.'],
   pagerInfo: ['第 {cur} / {tot} 页（共 {n} 项）', 'Page {cur} / {tot} ({n} items)'],
   prev: ['上一页', 'Prev'], next: ['下一页', 'Next'],
@@ -355,7 +408,7 @@ const nextSteps = {
   preview_plan: [['预演已生成的动作表', 'Preview the action plan'],
                  ['动作表有 {count} 项。AI 会生成预演供你核对，不写入文件变更。', 'The plan contains {count} action(s). Generate a read-only preview for review.']],
   review_plan: [['确认要整理的项目和去向', 'Review what should move and where'],
-                ['打开连线工作台，选择要整理的项目和去向，再点击「查看预演」。', 'Open the review board, choose the items and destinations, then select Preview changes.']],
+                ['打开「整理方案」，核对去向和改名建议，再点击「查看预演」。', 'Open Plan, review destinations and renames, then select Preview changes.']],
   confirm_preview: [['预演已生成，等你确认', 'Preview ready for your confirmation'],
                     ['拟执行 {count} 项。核对来源和落点后，在当前整理对话中说「确认执行这份预演」。', 'Review the source and destination of each of the {count} proposed actions, then say “Confirm this preview” in the current conversation.']],
   review_blocked: [['核对被拦截的动作', 'Review blocked actions'],
@@ -380,6 +433,8 @@ const nextSteps = {
                ['本轮已知项目可保留原位。', 'The known items for this round can stay in place.']],
   snapshot_unavailable: [['进度暂时无法核对', 'Progress is unavailable'],
                          ['核对整理根目录、保护标记和状态目录后再继续。', 'Check the root, protection markers, and state directory before continuing.']],
+  scan_error: [['目录扫描失败，无法核对覆盖', 'Directory scan failed; coverage cannot be verified'],
+               ['枚举目录时发生读取错误。请检查权限或磁盘状态后刷新，再判断是否完成。', 'An error occurred while listing directories. Check permissions or disk access and refresh before trusting completion.']],
 };
 
 function fmtTime(iso) {
@@ -405,10 +460,30 @@ function renderNextStep(step) {
   const banner = $('nextStepBanner');
   const translated = nextSteps[step?.id];
   const index = Number(lang === 'en');
-  const title = translated?.[0][index] || step?.title || t('next_unavailable');
-  const detail = (translated?.[1][index] || step?.reason || t('next_unavailable_detail'))
-    .replace(/\{(\w+)\}/g, (_, name) => String(step?.[name] ?? ''));
-  const actor = step?.actor === 'auto' || step?.actor === 'user' ? step.actor : 'none';
+  let detailTpl = translated?.[1][index] || step?.reason || t('next_unavailable_detail');
+  if (step?.id === 'review_partial') {
+    if (step.stopReason === 'eof') {
+      detailTpl = lang === 'en'
+        ? 'Input ended (EOF) after {done}/{count} actions ({remaining} remaining). Check history before previewing the rest.'
+        : '输入提前结束（EOF），已执行 {done}/{count} 项（剩余 {remaining} 项）。先核对历史，再决定是否为剩余项目生成新预演。';
+    } else if (step.stopReason === 'interrupted') {
+      detailTpl = lang === 'en'
+        ? 'Execution was interrupted after {done}/{count} actions ({remaining} remaining). Check history before continuing.'
+        : '执行异常中断，已执行 {done}/{count} 项（剩余 {remaining} 项）。先核对历史，再决定如何处理剩余项目。';
+    }
+  }
+  let title = translated?.[0][index] || step?.title || t('next_unavailable');
+  let detail = detailTpl.replace(/\{(\w+)\}/g, (_, name) => String(step?.[name] ?? ''));
+  let actor = step?.actor === 'auto' || step?.actor === 'user' ? step.actor : 'none';
+  const r = snap?.rounds;
+  if (r && ['prepare_review','review_plan'].includes(step?.id)) {
+    const n = r.pending + r.stale + r.boundary;
+    if (r.conflict || (n && !r.user && !r.renameChoices)) {
+      actor = 'auto';
+      title = t(r.conflict ? 'aiConflict' : 'checking');
+      detail = t(r.conflict ? 'aiDetail' : 'checkingDetail',{n:r.conflict || n});
+    }
+  }
   const previewLink = cfg.live && !paused && !connBroken && /^preview\/[a-f0-9]{24}$/.test(snap?.previewUrl)
     ? `<a href="${esc(snap.previewUrl)}" target="_blank" rel="noopener">${lang === 'en' ? 'Open preview' : '打开预演'}</a>` : '';
   const content = `<span class="next-tag">${esc(t('next_' + actor))}</span><div class="next-body"><strong>${esc(title)}</strong><span>${esc(connBroken || paused ? t('next_wait') : detail)}</span></div>${previewLink}`;
@@ -420,8 +495,9 @@ function renderNextStep(step) {
 
 function render() {
   document.documentElement.lang = lang;
+  /*REPORT_LANGUAGE*/
   $('langSelect').value = lang;
-  document.title = $('pageTitle').textContent = t('title');
+  document.title = $('pageTitle').textContent = t(cfg.live ? 'title' : 'snapshotTitle');
   $('sysBadge').hidden = !snap?.isSystemDrive;
   $('sysBadge').textContent = t('sysBadge');
   $('rootPath').textContent = snap?.root || '';
@@ -433,9 +509,7 @@ function render() {
   $('pauseBtn').textContent = t(paused ? 'resume' : 'pause');
   $('themeBtn').textContent = t('theme');
   const workbench = $('openWorkbench');
-  workbench.hidden = !cfg.live || !snap?.stages?.s4?.uiReady;
-  workbench.textContent = lang === 'en' ? 'Open review board' : '打开连线工作台';
-  workbench.onclick = () => window.open('workbench' + (lang === 'en' ? '?lang=en' : '?lang=zh-CN'), '_blank', 'noopener');
+  if (workbench) workbench.hidden = !snap?.stages?.s4?.uiReady && !snap?.rounds?.groups;
 
   const pill = $('livePill');
   pill.className = 'live-pill ' + (!cfg.live ? 'paused' : connBroken ? 'error' : paused ? 'paused' : snap?.recentlyActive ? 'working' : 'watching');
@@ -443,7 +517,7 @@ function render() {
 
   renderNextStep(snap?.nextStep);
   if (!snap?.stages) {
-    for (const id of ['stepper', 'metrics', 'nodesBody', 'artList', 'feedList', 'stateDirNote',
+    for (const id of ['journey','stepper', 'metrics', 'nodesBody', 'artList', 'feedList', 'stateDirNote',
                       'nodesSub', 'pagerInfo', 'artSub', 'feedSub', 'filterChips']) {
       const element = $(id);
       if (element) element.replaceChildren();
@@ -462,10 +536,15 @@ function render() {
 
   const pct = (a, b) => b > 0 ? Math.min(100, Math.round((a / b) * 100)) : 0;
   const review = snap.planReview;
+  const applyState = snap.applyState;
   const stage4Current = snap.currentStage === 'S4';
-  const interrupted = review?.status === 'partial';
-  const executing = review?.status === 'executing';
-  const executionDone = !stage4Current && !interrupted && !executing && s.s5.done > 0;
+  const interrupted = review?.status === 'partial' || Boolean(s.s5.incomplete);
+  const executing = review?.status === 'executing' || applyState?.status === 'running';
+  const applyBlocked = applyState?.status === 'blocked' && snap.nextStep?.id === 'review_blocked';
+  const executionDone = !stage4Current && !interrupted && !executing && !applyBlocked && s.s5.done > 0;
+  const partialDone = review?.status === 'partial' ? review.done : (applyState?.completed ?? 0);
+  const partialTotal = review?.status === 'partial' ? review.count : (applyState?.planned ?? 0);
+  const partialRem = Math.max(0, partialTotal - partialDone);
   const stepDefs = [
     {
       code: 'S0', name: t('s0Name'),
@@ -495,28 +574,34 @@ function render() {
       code: 'S4', name: t('s4Name'),
       state: s.s4.ready ? (stage4Current || !s.s5.done ? 'active' : 'done') : 'wait',
       val: s.s4.ready ? t('s4Val', {total: s.s4.totalGroups, check: s.s4.needCheck}) : t('s4Wait'),
-      bar: s.s4.ready ? (s.s4.totalGroups > 0 ? Math.max(25, pct(s.s4.totalGroups - s.s4.needCheck, s.s4.totalGroups)) : 100) : 0,
+      bar: s.s4.ready && s.s4.totalGroups ? pct(Math.max(0, s.s4.totalGroups - s.s4.needCheck), s.s4.totalGroups) : 0,
     },
     {
       code: 'S5', name: t('s5Name'),
-      state: s.s5.unresolved > 0 || s.s5.recoveryError || interrupted ? 'issue'
-        : executionDone ? 'done' : snap.currentStage === 'S5' ? 'active' : 'wait',
-      val: interrupted ? `${review.done}/${review.count}`
+      state: s.s5.unresolved > 0 || s.s5.recoveryError || interrupted || applyBlocked ? 'issue'
+        : executionDone ? 'done' : executing || snap.currentStage === 'S5' ? 'active' : 'wait',
+      val: interrupted ? t('s5Partial', {done: partialDone, planned: partialTotal, rem: partialRem})
+        : executing && applyState ? t('s5Running', {done: applyState.completed, planned: applyState.planned})
+        : applyBlocked ? t('s5Blocked', {blocked: applyState.blocked})
         : executionDone ? t('s5Val', {done: s.s5.done, batches: s.s5.batches}) : t('s5Wait'),
-      bar: interrupted ? pct(review.done, review.count) : executionDone ? 100 : 0,
+      bar: interrupted ? pct(partialDone, partialTotal)
+        : executing && applyState ? pct(applyState.completed, applyState.planned)
+        : executionDone ? 100 : 0,
     },
     {
       code: 'S6', name: t('s6Name'),
-      state: ['completed', 'review_quarantine'].includes(snap.nextStep?.id) ||
-        (snap.nextStep?.id === 'no_changes' && s.s6.ok) ? 'done' :
-        snap.nextStep?.id === 'complete_coverage' ? 'active' : 'wait',
-      val: s.s6.truncated ? t('mCovTruncated') : s.s6.total > 0
+      state: s.s6.scanError ? 'issue'
+        : ['completed', 'review_quarantine'].includes(snap.nextStep?.id) ||
+          (snap.nextStep?.id === 'no_changes' && s.s6.ok) ? 'done' :
+          snap.nextStep?.id === 'complete_coverage' ? 'active' : 'wait',
+      val: s.s6.scanError ? t('mCovScanError')
+        : s.s6.truncated ? t('mCovTruncated') : s.s6.total > 0
         ? t('s1Val', {done: s.s6.covered, total: s.s6.total}) : t('s6Wait'),
-      bar: s.s6.truncated ? 0 : pct(s.s6.covered, s.s6.total),
+      bar: s.s6.scanError || s.s6.truncated ? 0 : pct(s.s6.covered, s.s6.total),
     },
   ];
-  $('stepper').innerHTML = stepDefs.map(st => {
-    const lbl = st.state === 'done' ? t('stDone') : st.state === 'issue' ? t('stIssue') : st.state === 'active' ? t('stRun') : t('stWait');
+  const renderSteps = steps => steps.map(st => {
+    const lbl = st.label || (st.state === 'done' ? t('stDone') : st.state === 'issue' ? t('stIssue') : st.state === 'active' ? t('stRun') : t('stWait'));
     return `<div class="step ${st.state}">
       <div class="step-top"><span class="step-code">${st.code}</span><span class="step-state">${esc(lbl)}</span></div>
       <div class="step-name">${esc(st.name)}</div>
@@ -525,12 +610,34 @@ function render() {
     </div>`;
   }).join('');
 
-  const covPct = !s.s6.truncated && s.s6.total > 0 ? `${pct(s.s6.covered, s.s6.total)}%` : '—';
+  $('diagnosticsTitle').textContent = t('diagnostics');
+  $('stepper').innerHTML = renderSteps(stepDefs);
+  const r = snap.rounds || {units:s.s2.units,whole:0,groups:s.s4.totalGroups,user:s.s4.userPending,verified:0,
+    conflict:0,stale:0,boundary:0,pending:s.s4.needCheck};
+  const noChanges = snap.nextStep?.id === 'no_changes';
+  const previewed = ['previewed','executing','partial','executed'].includes(review?.status);
+  const scopeReady = s.s1.total > 0 && !s.s6.scanError && !s.s6.truncated;
+  const progress = (done,started) => done ? 'done' : started ? 'active' : 'wait';
+  $('journey').innerHTML = renderSteps([
+    {code:'01',name:t('prep'),state:progress(scopeReady,true),bar:scopeReady?100:0,
+      val:t('scope',{total:s.s1.total,p:snap.protectedSkipped + snap.secretCount})},
+    {code:'02',name:t('first'),state:progress(s.s6.scopeComplete,scopeReady),
+      bar:stepDefs[6].bar,val:t('units',r)},
+    {code:'03',name:t('second'),state:r.conflict?'issue':progress(r.groups && r.verified===r.groups,r.groups),
+      label:r.conflict?t('needsResolution'):null,bar:pct(r.verified,r.groups),val:t('placement',r)},
+    {code:'04',name:t('review'),state:progress(noChanges || executionDone,previewed || s.s4.planCount || s.s4.uiReady),
+      bar:noChanges || executionDone ? 100 : 0,
+      val:noChanges?t('noChanges'):previewed?t('preview',{n:review.count}):s.s4.planCount?t('actions',{n:s.s4.planCount}):t('noPlan')},
+    {...stepDefs[5],code:'05',name:t('apply')},
+  ]);
+  const covPct = !s.s6.scanError && !s.s6.truncated && s.s6.total > 0 ? `${pct(s.s6.covered, s.s6.total)}%` : '—';
+  const choices = r.user + (r.renameChoices || 0);
   const metricDefs = [
-    [t('mCov'), covPct, s.s6.truncated ? t('mCovTruncated') : s.s6.unverified
+    [t('mCov'), covPct, s.s6.scanError ? t('mCovScanError')
+      : s.s6.truncated ? t('mCovTruncated') : s.s6.unverified
       ? t('mCovUnverified', s.s6) : t('mCovSub', {missing: s.s6.missing}), s.s6.ok ? 'tone-good' : ''],
-    [t('mUnits'), s.s2.units, t('mUnitsSub', {n: s.s3.done, g: s.s3.groups}), ''],
-    [t('mCheck'), s.s4.needCheck, t('mCheckSub', {a: s.s4.aiAnswered, t: s.s4.aiTotal, p: s.s4.planCount}), s.s4.needCheck > 0 ? 'tone-warn' : ''],
+    [t('mUnits'), r.units, t('mUnitsSub',r), ''],
+    [t('mCheck'), choices, t('mCheckSub',{n:r.pending+r.stale+r.boundary,c:r.conflict}), choices || r.conflict ? 'tone-warn' : ''],
     [t('mExec'), s.s5.done, t('mExecSub', {m: s.s5.moves, r: s.s5.renames, k: s.s5.mkdirs}), s.s5.done > 0 ? 'tone-accent' : ''],
     [t('mProt'), snap.protectedSkipped + snap.secretCount, t('mProtSub', {p: snap.protectedSkipped, s: snap.secretCount}), ''],
   ];
@@ -540,14 +647,17 @@ function render() {
   ).join('');
 
   // Nodes table
-  const allNodes = snap.nodes || [];
-  const counts = {
-    all: allNodes.length,
-    pending: allNodes.filter(n => n.stage === 'pending').length,
-    working: allNodes.filter(n => n.stage === 's1_split' || n.stage === 's2_done').length,
-    done: allNodes.filter(n => n.stage === 's1_done' || n.stage === 's3_done' || n.stage === 'stale').length,
-    protected: allNodes.filter(n => n.stage === 'protected').length,
-  };
+  const counts = {all:0,pending:0,working:0,done:0,protected:0};
+  const allNodes = (snap.nodes || []).map(n => {
+    const status = ['conflict','boundary','stale','user','pending','verified'].find(k=>n.statuses?.includes(k));
+    const stage = n.missing?.length && n.stage !== 'pending' ? (n.stage === 's1_split' ? 's1_split' : 's2_done') :
+      status === 'pending' ? 'checking' : status === 'stale' ? 'stale-evidence' : status || n.stage;
+    const category = stage === 'protected' || stage === 'pending' ? stage :
+      ['verified','s1_done','s3_done','stale'].includes(stage) ? 'done' : 'working';
+    counts.all++;
+    counts[category]++;
+    return {...n,stage,category};
+  });
   $('nodesTitle').textContent = t('nodesTitle');
   $('nodesSub').textContent = t('nodesSub', {total: allNodes.length});
   $('searchBox').placeholder = t('searchHint');
@@ -563,10 +673,7 @@ function render() {
 
   const q = $('searchBox').value.trim().toLowerCase();
   const filtered = allNodes.filter(n => {
-    if (filter === 'pending' && n.stage !== 'pending') return false;
-    if (filter === 'working' && n.stage !== 's1_split' && n.stage !== 's2_done') return false;
-    if (filter === 'done' && n.stage !== 's1_done' && n.stage !== 's3_done' && n.stage !== 'stale') return false;
-    if (filter === 'protected' && n.stage !== 'protected') return false;
+    if (filter !== 'all' && filter !== n.category) return false;
     if (q && !n.name.toLowerCase().includes(q) && !(n.action || '').toLowerCase().includes(q)) return false;
     return true;
   });
@@ -580,9 +687,9 @@ function render() {
     $('nodesBody').innerHTML = slice.map(n => `<tr>
       <td class="dir-name">${esc(n.name)}</td>
       <td><span class="tag ${esc(n.stage)}">${esc(t('stg_' + n.stage))}</span></td>
-      <td class="num">${esc(n.action || '—')}</td>
-      <td class="num">${n.units ?? '—'}</td>
-      <td class="num">${n.groups ?? '—'}</td>
+      <td class="num">${esc(dict['act_'+n.action] ? t('act_'+n.action) : n.action || '—')}</td>
+      <td class="num" data-title="${t('thUnits')}">${n.unitCount ?? n.units ?? '—'}</td>
+      <td class="num" data-title="${t('thGroups')}">${n.groupCount ?? n.groups ?? '—'}</td>
       <td class="num">${esc(fmtTime(n.updatedAt))}</td>
     </tr>`).join('');
   }

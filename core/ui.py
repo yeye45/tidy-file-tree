@@ -7,6 +7,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from report_nav import with_navigation
 import re
 import sys
 
@@ -14,7 +15,7 @@ import decisions
 from decisions import group_key
 from executor import Journal, artifact_has_signature, guard, rename_target, reviewed_identity, write_artifact
 import rules
-from safety import assert_no_links, block_kind, key, nested_policy_verdict, within
+from safety import assert_no_links, block_kind, key, nested_policy_verdict, read_path_check, within
 
 TEMPLATE = Path(__file__).with_name('wire_ui.html')
 ENGLISH_MESSAGES = Path(__file__).with_name('wire_ui.en.json')
@@ -41,13 +42,14 @@ def allowed_path(path, root, protection, descendants=False, allow_container=Fals
 def load_probes(probe_dir, root, protection):
     assert_no_links(probe_dir)
     probes, inventory, groups = {}, {}, {}
+    stages = decisions.StageRecords()
     protected_nodes = []
     seen_protected = set()
-    secret_markers = [m for m in protection.markers if m['kind'] == 'SECRET']
+    hidden_markers = [m for m in protection.markers if m['kind'] in ('SECRET', 'FOREIGN')]
     if not probe_dir.is_dir():
         return probes, inventory, groups, protected_nodes
     for file in sorted(probe_dir.glob('*.json')):
-        if file.name.startswith('dup_'):
+        if file.name.startswith('dup_') or block_kind(file, protection.markers):
             continue
         try:
             data = read_json(file)
@@ -57,13 +59,13 @@ def load_probes(probe_dir, root, protection):
             continue
         raw_path = data['path']
         # Container nodes (e.g. C:\Users\<user>\Downloads or Documents with a NO_TOUCH subfolder)
-        # remain browsable in the UI; individual movable units are still checked strictly in unit_paths().
+        # remain browsable in the UI; individual movable units are still checked strictly before review.
         try:
             path = guard(raw_path, root, protection, allow_container=True)
         except (OSError, ValueError) as exc:
             # Never leak SECRET paths; expose ordinary protected/toolchain skips so UI stays consistent with S6.
             if not (file.name.startswith(('units_', 'group_')) or
-                    (os.path.isabs(raw_path) and block_kind(raw_path, secret_markers, descendants=True))):
+                    (os.path.isabs(raw_path) and block_kind(raw_path, hidden_markers, descendants=True))):
                 norm_key = raw_path.casefold()
                 if norm_key not in seen_protected:
                     seen_protected.add(norm_key)
@@ -81,7 +83,10 @@ def load_probes(probe_dir, root, protection):
             if not isinstance(items, list):
                 continue
             data['groups'] = [g for g in items if isinstance(g, dict) and isinstance(g.get('name'), str)]
-        dest[path] = data
+        stages.add(dest, path, data)
+    stages.discard_conflicts(probes, inventory, groups)
+    for path in sorted(stages.conflicts):
+        protected_nodes.append(dict(name=Path(path).name, path=path, action='conflict', reason='重复阶段产物，等待裁决'))
     return probes, inventory, groups, protected_nodes
 
 
@@ -100,25 +105,6 @@ def decision_index(snapshot, root):
     return index
 
 
-def unit_paths(node, inventory, root, protection):
-    """Only S2-confirmed atomic units can become filesystem actions."""
-    checked = {}
-    confirmed = [u.get('path') for u in (inventory.get('confirmed_units') or [])
-                 if isinstance(u, dict) and u.get('unit_count', 1) == 1]
-    for value in confirmed + (inventory.get('loose_files_as_units') or []):
-        if not isinstance(value, str) or not value:
-            continue
-        try:
-            candidate = str(Path(node)/value)
-            path = (allowed_path(candidate, root, protection, descendants=True)
-                    if within(candidate, node, inclusive=False) else None)
-        except (OSError, ValueError):
-            path = None
-        if path and os.path.exists(path):
-            checked[key(path)] = path
-    return checked
-
-
 def source_witness(path):
     """Bind a board choice to one shallow filesystem observation."""
     if not path:
@@ -134,7 +120,7 @@ def view_units(group, node, checked, root, protection, witness_for):
     units = []
     seen = {}
     for value in group.get('units') or []:
-        raw = (value.get('path') or value.get('name')) if isinstance(value, dict) else value
+        raw = decisions.member_path(value)
         if not isinstance(raw, str) or not raw:
             continue
         try:
@@ -152,6 +138,7 @@ def view_units(group, node, checked, root, protection, witness_for):
         unit_id = source or raw
         seen[unit_id] = seen.get(unit_id, 0) + 1
         units.append({'id': [unit_id, seen[unit_id]], 'label': leaf, 'source': source,
+                      'relative': Path(source).relative_to(root).as_posix() if source else None,
                       'sourceWitness': witness})
     return units
 
@@ -198,42 +185,60 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
 
     @lru_cache(maxsize=8192)
     def permitted(path):
-        return bool(allowed_path(path, root, protection, allow_container=True))
+        with read_path_check():
+            return bool(allowed_path(path, root, protection, allow_container=True))
 
-    zones = decisions.collect_zones(root, permit=permitted, count_limit=1, nested_rules=protection.nested_rules)
+    scans = decisions.DirectoryScans()
+    zones = decisions.collect_zones(root, permit=permitted, min_files=0, count_limit=1,
+                                    nested_rules=protection.nested_rules, scans=scans)
+    legacy_proposals = {}
+    context = None
+    if decision_rules is not None and snapshots:
+        _, setup = decisions.load_policy_mapping(root)
+        if not snapshot.get('contextId'):
+            # Legacy drafts may offer a new destination for manual review. Never
+            # restore their stale move targets, decisions or free-text notes.
+            legacy_proposals = snapshots
+            snapshots = {}
+        else:
+            context = decisions.DecisionContext(zones, decision_rules, setup, protection)
     destinations = {key(z['path']): z for z in zones}
     nodes = []
     unmatched = []
     matched_answers = 0
-    for node in decisions.build_nodes(root, probes, inventory, groups):
+    withheld_nodes = set()
+    index = decisions.UnitIndex(root, probes, inventory, groups, protection)
+    known_units = {}
+    for ident, candidate in index.sources():
+        source = allowed_path(candidate, root, protection, descendants=True)
+        if source and os.path.exists(source):
+            known_units[ident] = source
+    for node in decisions.build_nodes(root, probes, inventory, groups, protection, index=index):
         path = node['path']
-        solo = groups.get(path, {}).get('solo_units')
-        solo_groups = []
-        if isinstance(solo, list):
-            for member in solo:
-                if not isinstance(member, str) or not member:
-                    continue
-                name = Path(member).name or member
-                fingerprint = group_key({'name': name, 'units': [member]})
-                solo_groups.append({'id': 'solo:'+fingerprint, 'fingerprint': fingerprint, 'name': name,
-                                    'n': 1, 'units': [member], 'why': 'S3 标为独立单元'})
-        # Keep node-level choices visible even without a grouping record.
-        # Rename proposals always get their own card below.
-        node_level = node.get('action') in ('ask', 'keep', 'unclear')
-        if not node['groups'] and not solo_groups and node_level and os.path.isdir(path):
-            fingerprint = group_key({'name': node['name'], 'units': [path]})
-            solo_groups.append({
-                'id': 'node:' + fingerprint, 'fingerprint': fingerprint,
-                'name': node['name'], 'n': 1, 'units': [path],
-                'why': node.get('unit_why') or ('节点级判定：' + str(node.get('action'))),
-            })
-        if not node['groups'] and not solo_groups:
+        if node['withheld']:
+            withheld_nodes.add(key(path))
+        if not node['groups']:
             continue
-        known_units = unit_paths(path, inventory.get(path, {}), root, protection)
         items = []
-        for group in node['groups'] + solo_groups:
+        for group in node['groups']:
             record = snapshots.get((key(path), group['id'])) or {}
+            expired = bool(record and context and not context.accepts(snapshot, record, group))
+            if expired:
+                record = {}
+            draft = legacy_proposals.get((key(path), group['id'])) or {}
+            proposal = draft.get('suggest') if draft.get('fingerprint') == group['fingerprint'] else None
+            if (isinstance(proposal, dict) and proposal.get('mode') == 'new'
+                    and proposal.get('needsCheck') is True and not proposal.get('aiJudgement')
+                    and not node['withheld'] and not protection.markers):
+                target = proposal_targets(proposal.get('newName'), proposal.get('newParent'), root, protection)
+                if target:
+                    rel = Path(target).relative_to(root)
+                    destinations.setdefault(key(target), {'path': target, 'label': rel.as_posix(),
+                                                         'depth': len(rel.parts), 'files': 0, 'new': True})
             units = view_units(group, path, known_units, root, protection, witness_for)
+            for unit in units:
+                if unit['sourceWitness']:
+                    unit['sourceWitness'] = decisions._digest([unit['sourceWitness'], group['unitVersion']])
             stored = record.get('suggest') if record.get('fingerprint') == group['fingerprint'] else None
             stored = stored if isinstance(stored, dict) else None
             old_answer = stored.get('aiJudgement') if stored else None
@@ -242,25 +247,31 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
                 group['name'], keep_together=group.get('keep_together'),
                 member_paths=decisions.group_paths(group),
             )
+            current = False
             if review:
                 suggestion = review
                 if review.get('keepTogether'):
                     source = units[0]['source'] if len(units) == 1 else None
-                    intact = source and len(group['units']) == 1 and (
+                    intact = source and not group.get('compound') and len(group['units']) == 1 and (
                         os.path.isdir(source) or Path(source).suffix.casefold() in decisions.ARCHIVE_EXT
                     )
                     if not intact:
                         suggestion['reason'] = '请核实组件依赖，并确认可整组移动的完整目录或压缩包'
                         units = [{**unit, 'source': None, 'sourceWitness': None} for unit in units]
-                for unit in units:
-                    if unit['sourceWitness']:
-                        unit['sourceWitness'] = 'user-decision:' + unit['sourceWitness']
-            elif stored is not None and (not has_answer or decisions.observation_is_current(record, root, permitted)):
+            elif record.get('conflictingAnswers'):
+                # Conflicting replies must never fall back to a rule-selected destination.
+                suggestion = {'needsCheck': True}
+            elif (has_answer and decisions.observation_is_current(record, root, permitted)
+                  and (stored.get('mode') != 'move' or (isinstance(stored.get('target'), str)
+                       and (key(stored['target']) in destinations
+                            or decisions.exact_zone(stored['target'], root, protection))))):
+                current = True
                 suggestion = dict(stored)
             else:
-                sample = next((u['source'] for u in units if u['source'] and os.path.isdir(u['source'])), None)
-                suggestion = decisions.suggest_group(group['name'], node['name'], zones, path, group_path=sample,
-                                                     decision_rules=decision_rules)
+                suggestion, shape, _, _ = decisions.recommend(node, group, zones, decision_rules,
+                                                              permitted, permitted, scans=scans)
+                if not suggestion.get('userDecision'):
+                    suggestion['needsCheck'] = True
                 if has_answer:
                     suggestion['needsCheck'] = True
                     if old_answer.get('observationId'):
@@ -271,6 +282,10 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
                         confirmation = old_answer.get('confirmation')
                         confirmation = dict(confirmation) if isinstance(confirmation, dict) else {}
                         suggestion['aiJudgement'] = {**old_answer, 'confirmation': {**confirmation, 'holds': None}}
+            if suggestion.get('userDecision'):
+                for unit in units:
+                    if unit['sourceWitness']:
+                        unit['sourceWitness'] = 'user-decision:' + unit['sourceWitness']
             ai = suggestion.get('aiJudgement')
             evidence = suggestion.get('evidence')
             if not isinstance(evidence, list):
@@ -287,6 +302,10 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
                 destination = '@keep'
             elif suggestion.get('mode') == 'move' and isinstance(suggestion.get('target'), str):
                 zone = destinations.get(key(suggestion['target']))
+                if not zone and has_answer:
+                    zone = decisions.exact_zone(suggestion['target'], root, protection)
+                    if zone:
+                        destinations[key(zone['path'])] = zone
                 destination = zone['path'] if zone else None
             elif suggestion.get('mode') == 'new':
                 path_new = proposal_targets(suggestion.get('newName'), suggestion.get('newParent'), root, protection)
@@ -301,11 +320,25 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
                              if any(k in str(e) for e in evidence)), None)
                 if kind:
                     unmatched.append((group['name'], kind))
+            status = decisions.placement_status(group, record, current=current,
+                                                user_choice=bool(suggestion.get('userDecision')))
+            if expired and status == 'pending':
+                status = 'stale'
+            if status == 'verified' and not destination:
+                status = 'pending'
+            eligible = bool(status == 'verified' and context and not node['withheld']
+                            and record.get('unitVersion') == group['unitVersion']
+                            and record.get('unitIds') == group['unitIds']
+                            and len(units) == len(group['unitIds']) == len(group['units'])
+                            and all(u['source'] and u['sourceWitness'] for u in units))
             items.append({
+                'status': status, 'batchEligible': eligible, 'relation': group.get('relation'),
                 'id': group['id'], 'name': group['name'], 'count': group['n'], 'units': units,
+                'unitIds': group.get('unitIds'), 'roundOne': group.get('roundOne'),
                 'why': group.get('why'), 'tier': tier, 'ai': ai if isinstance(ai, dict) else None,
                 'suggest': {'target': destination, 'label': suggestion.get('targetLabel') or suggestion.get('newName'),
-                            'needsCheck': bool(suggestion.get('needsCheck')), 'reason': suggestion.get('reason'),
+                            'needsCheck': bool(suggestion.get('needsCheck') or suggestion.get('placementPending')),
+                            'reason': suggestion.get('reason'),
                             'evidence': evidence}
             })
         nodes.append({'id': node['id'], 'path': path, 'name': node['name'], 'groups': items,
@@ -320,10 +353,12 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
     grouped_keys = {key(n['path']) for n in nodes}
     node_level_items = []
     for p_path, p_data in sorted(probes.items(), key=lambda pair: pair[0].casefold()):
+        if key(p_path) in withheld_nodes:
+            continue
         act = str(p_data.get('action') or '')
         if act not in ('rename', 'merge', 'ask', 'uncertain', 'unclear'):
             continue
-        if act != 'rename' and key(p_path) in grouped_keys:
+        if act != 'rename' and (key(p_path) in grouped_keys or key(p_path) in index.by_path):
             continue
         if not os.path.lexists(p_path):
             continue
@@ -359,6 +394,7 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
             'name': leaf,
             'count': 1,
             'units': [{'id': [movable or p_path, 1], 'label': leaf, 'source': movable,
+                       'relative': Path(movable).relative_to(root).as_posix() if movable else None,
                        'sourceWitness': witness}],
             'why': ' · '.join(why_parts),
             'tier': 'verify',
@@ -391,7 +427,8 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
     proposals = decisions.propose_new_categories(unmatched)
     stored = snapshot.get('proposedCategories', {}) if isinstance(snapshot, dict) else {}
     visible_names = {g['name'] for node in nodes for g in node['groups']}
-    if isinstance(stored, dict):
+    if (isinstance(stored, dict) and snapshots and not withheld_nodes
+            and (not context or snapshot.get('contextId') == context.full)):
         for title, record in stored.items():
             if not isinstance(record, dict):
                 continue
@@ -412,7 +449,7 @@ def render_html(root, data, *, lang='zh-CN', live=False):
     if lang not in ('zh-CN', 'en'):
         raise ValueError('Unsupported board language')
     payload = json.dumps(data, ensure_ascii=False).replace('<', r'\u003c')
-    template = TEMPLATE.read_text(encoding='utf-8')
+    template = with_navigation(TEMPLATE.read_text(encoding='utf-8'), 'workbench' if live else None)
     before, marker, after = template.partition('__TIDY_FILE_TREE_DATA__')
     script_start, locale_marker, script_end = after.partition('__BOARD_MESSAGES__')
     if not marker or not locale_marker:

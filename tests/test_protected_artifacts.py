@@ -96,5 +96,8 @@ class ProtectedArtifactsTests(unittest.TestCase):
         self.assertFalse((ignored / '_organize').exists())
 
         public = self.root / 'Visible' / 'Payload' / 'ordinary.exe'
-        allowed = self.run_cli('apply', self.root, '--rename', public, 'renamed.exe', '--dry-run')
+        split = self.run_cli('apply', self.root, '--rename', public, 'renamed.exe', '--dry-run')
+        self.assertNotEqual(split.returncode, 0)
+        self.assertIn('不能拆分', split.stdout)
+        allowed = self.run_cli('apply', self.root, '--rename', public.parent, 'renamed', '--dry-run')
         self.assertEqual(allowed.returncode, 0, allowed.stderr)
