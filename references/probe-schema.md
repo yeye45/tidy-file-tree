@@ -26,7 +26,7 @@
 ```
 
 - 只下钻的容器写 `enter` 和 `enter_children`。所有直接子项均需交代。子容器另发独立任务，未调查的内容不能算完成。
-- `uncertain` 和兼容旧名 `unclear` 暂缓。`ask` 表示需要用户选择。`skip` 排除，明确排除项还须遵守保护标记。旧 `keep`、`merge`、`rename` 可读取，新的边界调查不提前填写去向。
+- `uncertain` 和兼容旧名 `unclear` 暂缓。`ask` 表示需要用户选择。`skip` 用于明确排除，会持续阻止该路径参与整理和执行预检。模型限制或证据不足不得写成 `skip`。旧 `keep`、`merge`、`rename` 可读取，新的边界调查不提前填写去向。
 - `actual.what`、`type`、`verified_by`、`guess`、`evidence`、`dependencies`、`reason`、`confidence` 和 `version` 等依据随单元交接。只写授权范围内的简短事实。`unitId` 由规范化成员路径确定，成员路径改变后重新导出。证据改变会更新版本并使旧回答失效。
 
 ## 第二轮

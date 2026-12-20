@@ -953,6 +953,8 @@ def placement_status(group, record, *, current, user_choice=False):
         return unresolved
     if not current or answer.get("unitIds") != group.get("unitIds"):
         return "stale"
+    if record.get("reviewQuestion") and answer.get("deferred") and not group.get("boundaryPending"):
+        return "user"
     placement = answer.get("placement")
     confirmation = answer.get("confirmation")
     if (not isinstance(placement, dict) or not isinstance(confirmation, dict)
@@ -1519,7 +1521,41 @@ def _answer_placement(answer, zones, label, *, bound, root, protection=None):
     return None, "回答中的动作与去向不一致"
 
 
-def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False, root=None, protection=None):
+def review_id(node, group, context_id):
+    """Bind an optional question to this exact user choice, never to a placement."""
+    fields = [context_id, node["id"], group["id"], group["unitIds"], group["unitVersion"]]
+    return _digest(fields + ([group["observationId"]] if group.get("observationId") else []))
+
+
+def attach_review_questions(nodes, questions, scope=None):
+    from plan_feedback import option_list
+
+    available = {g["reviewId"]: g for n in nodes for g in n["groups"]
+                 if g.get("reviewId") and (scope is None or (n["id"], g["id"]) in scope)
+                 and not g.get("boundaryPending") and not g.get("conflictingAnswers")
+                 and (g["suggest"].get("userDecision") or (g["suggest"].get("aiJudgement") or {}).get("deferred"))}
+    for group in available.values():
+        group.pop("reviewQuestion", None)
+    used = set()
+    for question in questions if isinstance(questions, list) else ():
+        if not isinstance(question, dict):
+            continue
+        ids, text = question.get("reviewIds"), question.get("question")
+        if (not isinstance(text, str) or not 1 <= len(text.strip()) <= 240
+                or not isinstance(ids, list) or not ids
+                or not all(isinstance(i, str) and i in available and i not in used for i in ids)
+                or len(set(ids)) != len(ids)):
+            continue
+        item = dict(id=_digest(sorted(ids)), question=text.strip())
+        options = option_list(question.get("options"))
+        if options:
+            item["options"] = options
+        for ident in ids:
+            available[ident]["reviewQuestion"] = item
+        used.update(ids)
+
+
+def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False, root=None, protection=None, scope=None):
     """Match current observed questions or unique legacy names, then record judgments."""
 
     try:
@@ -1534,6 +1570,9 @@ def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False, root=
     items = payload.get("answers") if isinstance(payload, dict) else payload
     if not isinstance(items, list):
         raise SafetyError("答案格式错误：需要 answers 数组")
+    if scope is not None:
+        from plan_feedback import validate_answers
+        validate_answers(nodes, items, scope)
 
     by_id, by_name = {}, {}
     for n in nodes:
@@ -1594,6 +1633,7 @@ def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False, root=
                 g["suggest"].pop(field, None)
             continue
         g.pop("conflictingAnswers", None)
+        g.pop("reviewQuestion", None)
         a = next(iter(variants.values()))
         bound = "nodeId" in a
         review_only = not bound and legacy_review
@@ -1639,6 +1679,14 @@ def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False, root=
         }
         if bound:
             sg["aiJudgement"]["observationId"] = a["observationId"]
+            choice = a.get("placement", {})
+            if isinstance(choice, dict) and choice.get("action", a.get("mode")) in ("uncertain", "defer"):
+                sg["aiJudgement"]["deferred"] = True
+            note = a.get("planNote")
+            if isinstance(note, str) and 1 <= len(note.strip()) <= 240:
+                sg["aiJudgement"]["planNote"] = note.strip()
+            if a.get("example") is True:
+                sg["aiJudgement"]["example"] = True
 
         # 分级：这一组需要什么强度的验证
         requested_tier = a.get("tier")
@@ -1719,6 +1767,8 @@ def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False, root=
 
         applied += 1
 
+    if isinstance(payload, dict) and "reviewQuestions" in payload:
+        attach_review_questions(nodes, payload["reviewQuestions"], scope)
     if incomplete:
         print(f"  {len(incomplete)} 条判断的验证/确认不完整：", file=sys.stderr)
         for parent, group, no_ver, no_conf in incomplete[:10]:
@@ -1783,6 +1833,12 @@ def reuse_saved_decisions(nodes, ai_questions, zones, saved, root, permit, *, sk
                 saved_by_id[(node_id, saved_group["id"])] = saved_group
 
     by_group_id = {(n.get("id"), g.get("id")): g for n in nodes for g in n["groups"]}
+    for pair, group in by_group_id.items():
+        previous = saved_by_id.get(pair, {})
+        if group.get("reviewId") and group["reviewId"] == previous.get("reviewId"):
+            for field in ("reviewQuestion", "appliedFeedback"):
+                if previous.get(field):
+                    group[field] = previous[field]
     valid_zones = set()
     for z in zones or ():
         if isinstance(z, dict) and isinstance(z.get("path"), str):
@@ -1851,7 +1907,7 @@ def reuse_saved_decisions(nodes, ai_questions, zones, saved, root, permit, *, sk
 
 
 def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False,
-                  existing_decisions=None, reuse_existing=False, answers_path=None):
+                  existing_decisions=None, reuse_existing=False, answers_path=None, replan_scope=None):
     """Build fresh, protected group decisions for both S4 and rule verification."""
     from executor import Journal, check_artifact_path, guard
 
@@ -1954,6 +2010,8 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False,
             if trigger == "no_rule_match" and shape and shape["kind"] not in ("empty", "mixed", "unknown"):
                 unmatched.append((g["name"], shape["kind"]))
             if suggestion.get("userDecision"):
+                g["reviewId"] = review_id(n, g, context.full)
+                g["contextId"], _ = context.group_scope(g)
                 continue
             trigger = trigger or "placement"
             suggestion["placementPending"] = True
@@ -2042,6 +2100,7 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False,
                 evidence.append(group_summary)
             observation_id = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode("utf-8")).hexdigest()
             q["observationId"] = g["observationId"] = observation_id
+            q["reviewId"] = g["reviewId"] = review_id(n, g, context.full)
             g["observationWitnesses"] = witnesses
             ai_questions.append(q)
 
@@ -2056,7 +2115,8 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False,
                     saved = None
                 if (isinstance(saved, dict) and isinstance(saved.get('root'), str)
                         and key(saved['root']) == key(root)):
-                    skip_targets = _answer_targets(answers_path, nodes) if answers_path else set()
+                    skip_targets = replan_scope if replan_scope is not None else (
+                        _answer_targets(answers_path, nodes) if answers_path else set())
                     reuse_saved_decisions(
                         nodes, ai_questions, zones, saved, root, permitted,
                         skip_targets=skip_targets, context=context,
@@ -2126,6 +2186,38 @@ def summarize_decisions(nodes):
     return summary, sorted(new_dirs.values(), key=lambda item: -item["count"])
 
 
+def _saved_placement(group):
+    suggestion = group.get('suggest')
+    if not isinstance(suggestion, dict):
+        return {'status': 'pending'}
+    status = placement_status(group, group, current=True, user_choice=suggestion.get('userDecision'))
+    result = {'status': status}
+    if status == 'verified':
+        result['target'] = {'keep': '@keep', 'new': suggestion.get('newName'),
+                            'move': suggestion.get('target')}.get(suggestion['mode'])
+    return result
+
+
+def compare_plans(previous, data):
+    """Keep one display-only delta. Never feed old choices into review or execution."""
+    def entries(nodes):
+        for node in nodes:
+            if not isinstance(node, dict) or not isinstance(node.get('groups'), list):
+                continue
+            for group in node['groups']:
+                ids = group.get('unitIds') if isinstance(group, dict) else None
+                if isinstance(ids, list) and ids and all(isinstance(i, str) for i in ids):
+                    yield tuple(sorted(ids)), group
+
+    prior = dict(entries(previous['nodes']))
+    for ident, group in entries(data['nodes']):
+        old = prior.pop(ident, None)
+        before = _saved_placement(old) if old else {'status': 'absent'}
+        if before != _saved_placement(group):
+            group['previousPlacement'] = before
+    data['comparison'] = {'generated': previous['generated'], 'removed': len(prior)}
+
+
 def main():
     from executor import write_artifact
     from safety import organize_dir
@@ -2135,23 +2227,45 @@ def main():
     ap.add_argument('--probe')
     ap.add_argument('--out')
     ap.add_argument('--round-two', action='store_true', help='导出完整单元、候选与全局去向任务')
+    ap.add_argument('--feedback', nargs='?', const='list', metavar='ID|FILE')
     ap.add_argument('--fresh', action='store_true', help='重新判断，不复用上次去向')
     ap.add_argument('--need-ai', action='store_true',
                     help='只输出需要 AI 判断的，附完整事实')
     ap.add_argument('--answers', help='AI 判断结果 JSON，回填到建议里')
     ap.add_argument('--allow-system-drive', action='store_true')
     args = ap.parse_args()
+    scope = None
     try:
+        if args.feedback:
+            import plan_feedback
+            from executor import Journal
+            from ui import board_for_root
+            if args.fresh or args.need_ai or args.out or (args.answers and (args.round_two or args.feedback == 'list')):
+                ap.error('--feedback 使用当前方案，不能混用全量刷新或其他输出')
+            journal = Journal(args.root, allow_system_drive=args.allow_system_drive)
+            board = board_for_root(journal, probe=args.probe)
+            if args.feedback == 'list':
+                print(json.dumps(plan_feedback.inbox(journal, board), ensure_ascii=False, indent=2))
+                return 0
+            request, scope = plan_feedback.load_scope(journal, board, args.feedback)
+            args.round_two = not args.answers
         data = evaluate_root(
             args.root, args.probe,
             allow_system_drive=args.allow_system_drive,
             existing_decisions=None if args.fresh else args.out,
             reuse_existing=not args.fresh,
             answers_path=args.answers,
+            replan_scope=scope if args.answers else None,
         )
     except (OSError, ValueError) as exc:
         ap.error(f"无法安全读取整理范围: {exc}")
     nodes = data["nodes"]
+    if scope is not None:
+        current_pairs = {(n['id'], g['id']) for n in nodes for g in n['groups']}
+        if any(n != 'node-decisions' and (n, g) not in current_pairs for n, g in scope):
+            ap.error('反馈中的分组已发生变化，请重新核对')
+        if args.answers and not scope.intersection(current_pairs):
+            ap.error('该反馈涉及节点级决定，请更新对应调查记录并重新核对')
     missed = 0
 
     # --answers：回填 AI 判断
@@ -2160,7 +2274,16 @@ def main():
             from executor import Journal
             protection = Journal(data["root"], allow_system_drive=True).protection(include_skips=True, probe=args.probe)
             applied, missed = apply_answers(nodes, args.answers, zones=data["zones"], legacy_review=True,
-                                            root=data["root"], protection=protection)
+                                            root=data["root"], protection=protection, scope=scope)
+            if scope is not None:
+                if missed:
+                    ap.error('局部回答未全部通过校验，未更新方案')
+                for node in nodes:
+                    for group in node["groups"]:
+                        if (node["id"], group["id"]) in scope:
+                            group["appliedFeedback"] = request["id"]
+                data["conflicts"] = [c for c in data["conflicts"]
+                                     if (c.get("nodeId"), c.get("groupId")) not in scope]
         except SafetyError as exc:
             ap.error(str(exc))
         by_group_id = {(n["id"], g["id"]): g["suggest"] for n in nodes for g in n["groups"]}
@@ -2183,13 +2306,24 @@ def main():
         if args.need_ai or args.answers:
             ap.error("--round-two 仅导出全集，请单独使用")
         packet = {k: data[k] for k in ("root", "units", "zones", "zoneSearch", "preferences", "conflicts")}
+        from executor import Journal
+        import plan_preferences
+        try:
+            notes = plan_preferences.load(Journal(data["root"], allow_system_drive=args.allow_system_drive))["notes"]
+        except (OSError, ValueError) as exc:
+            ap.error(str(exc))
+        if notes:
+            packet["preferences"]["rootNotes"] = notes
         packet["questions"] = [{k: v for k, v in q.items() if k not in ("requiredOutput", "roundOne", "preferences", "sampleScope")}
                                for q in data["aiQuestions"]]
         for q in packet["questions"]:
             if q["status"] == "confirmed" and not q["aiJudgement"].get("placement"):
                 q["status"] = "needs_review"
-        packet["userDecisions"] = [dict(nodeId=n["id"], groupId=g["id"], unitIds=g["unitIds"], reason=g["suggest"]["reason"])
+        packet["userDecisions"] = [dict(nodeId=n["id"], groupId=g["id"], unitIds=g["unitIds"], reviewId=g["reviewId"],
+                                        reason=g["suggest"]["reason"])
                                    for n in nodes for g in n["groups"] if g["suggest"].get("userDecision")]
+        if scope is not None:
+            plan_feedback.narrow(packet, request, scope)
         print(json.dumps(packet, ensure_ascii=False, indent=2))
         return int(bool(packet["conflicts"]))
 
@@ -2208,19 +2342,27 @@ def main():
 
     out = Path(args.out) if args.out else organize_dir(data["root"]) / 'decisions.json'
 
-    def owns_decisions(path):
+    def prepare_comparison(path):
+        raw = path.read_bytes()
         try:
-            saved = json.loads(path.read_text(encoding='utf-8-sig'))
+            saved = json.loads(raw.decode('utf-8-sig'))
         except ValueError:
-            return False
-        return (isinstance(saved, dict) and saved.get('root') == data['root']
+            return None
+        revision = hashlib.sha256(raw).digest()
+        del raw
+        if (isinstance(saved, dict) and saved.get('root') == data['root']
                 and isinstance(saved.get('generated'), str) and isinstance(saved.get('nodes'), list)
                 and isinstance(saved.get('zones'), list) and isinstance(saved.get('summary'), dict)
-                and isinstance(saved.get('aiQuestions'), list))
+                and isinstance(saved.get('aiQuestions'), list)):
+            if saved.get('contextId'):
+                compare_plans(saved, data)
+            return revision
 
     try:
+        from executor import check_artifact_path
+        previous = prepare_comparison(check_artifact_path(out)) if os.path.lexists(out) else None
         write_artifact(out, json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'),
-                       owns_existing=owns_decisions)
+                       owns_existing=lambda path: previous is not None and previous == hashlib.sha256(path.read_bytes()).digest())
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
 

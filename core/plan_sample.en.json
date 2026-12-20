@@ -1,0 +1,17 @@
+{
+  "快速抽查": "Quick spot check",
+  "暂无可抽查的真实来源": "No real sources are available to check",
+  "需要有来源依据且已安排去向的文件。": "Files need a verified source and a planned destination.",
+  "来源": "Source",
+  "计划去向": "Planned destination",
+  "纠正为": "Correct to",
+  "加入草稿": "Add to draft",
+  "对此组提供反馈": "Give feedback on this group",
+  "换一批": "Show another batch",
+  "跨目标抽看 {count} 个真实来源，纠错只更新本地草稿，可撤销。": "Spot check {count} real sources across destinations. Corrections update the local draft and can be undone.",
+  "此更正会产生路径冲突。": "This correction would create a path conflict.",
+  "查看依据与明细": "View evidence and details",
+  "改名项暂不支持快速纠错。": "Quick correction is unavailable for rename items.",
+  "搜索目标": "Search destinations",
+  "已将所选项加入草稿，可撤销。文件未变动。": "The selected item was added to the draft and can be undone. Files were not changed."
+}

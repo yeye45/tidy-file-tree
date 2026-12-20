@@ -1,0 +1,17 @@
+{
+  "风险与异常": "Risks and issues",
+  "路径冲突": "Path conflicts",
+  "过期草稿": "Stale drafts",
+  "AI 意见冲突": "Conflicting AI suggestions",
+  "AI 意见不一致，相关分组需交给主 Agent 裁决。": "AI suggestions disagree. The main agent needs to adjudicate these groups.",
+  "待补充依据": "Evidence needed",
+  "保护项": "Protected items",
+  "阶段冲突": "Stage conflicts",
+  "同一来源或落点存在互相冲突的安排。": "Some assignments conflict at the same source or destination.",
+  "来源或依据已变化，需要重新核对并补充依据。": "The source or evidence changed. Review the item and provide evidence again.",
+  "部分项目缺少可用来源或已确认依据。": "Some items lack a usable source or confirmed evidence.",
+  "这些项目已受保护并跳过整理。": "These items are protected and were skipped.",
+  "重复记录需要裁决。": "Duplicate records need a decision.",
+  "查看并处理": "Review and resolve",
+  "以下项目来自当前草稿与整理数据。": "These items come from the current draft and organization data."
+}

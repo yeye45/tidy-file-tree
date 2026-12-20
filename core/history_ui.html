@@ -33,6 +33,8 @@ main{max-width:1120px;margin:auto;padding:16px 20px 46px}
 .summary .tone-good dd{color:var(--good)}
 .summary .tone-warn dd{color:var(--warn)}
 .summary .tone-danger dd{color:var(--danger)}
+.history-brief{margin:0 0 14px;padding:11px 14px;border:1px solid var(--line);border-radius:10px;background:var(--paper);box-shadow:var(--shadow);font-size:13px;line-height:1.55}
+.history-brief strong{font-weight:700}.history-brief ul{margin:6px 0 0;padding-left:20px}.history-brief li{overflow-wrap:anywhere}.history-brief button{border:0;background:none;color:var(--accent);padding:0;cursor:pointer;text-align:left;font:inherit;text-decoration:underline}
 .batch-panel{margin:0 0 14px;padding:11px 14px}
 .batch-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;margin-bottom:8px}
 .batch-panel-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -277,6 +279,7 @@ footer{margin-top:18px;font-size:12px}
   </section>
   <div id="journalPane">
   <dl class="summary" id="summary"></dl>
+  <section class="history-brief" id="historyBrief" aria-live="polite"></section>
   <section class="batch-panel" id="batchPanel" hidden>
     <div class="batch-panel-head">
       <div class="batch-panel-left">
@@ -387,6 +390,11 @@ const labels = {
   aborted:['已取消','Cancelled'], failed:['失败','Failed'], other:['其他记录','Other record'],
   otherStates:['其他状态','Other states'], mirror:['本机备份镜像缺失或与主日志不一致，当前展示主日志内容；建议在任务结束后重新生成并核对。','Local backup mirror is missing or differs from the primary journal. Showing the primary journal; regenerate and verify once the task completes.'],
   hidden:['已隐藏 {count} 项受保护或无法核验跨卷保护状态的操作。','{count} operations hidden due to protection rules or unverified cross-volume protection.'],
+  briefTitle:['执行摘要','Execution summary'], briefEmpty:['暂无移动或改名操作。','No move or rename operations recorded.'],
+  briefNoChanges:['没有已完成的移动、改名、撤回或重做操作。','No completed move, rename, undo, or redo operations.'],
+  briefMoves:['成功移动 {count} 项操作','{count} successful move operations'], briefRenames:['成功改名 {count} 项操作','{count} successful rename operations'],
+  briefUndos:['成功撤回 {count} 项操作','{count} successful undo operations'], briefRedos:['成功重做 {count} 项操作','{count} successful redo operations'], briefIssues:['失败或待核对 {count} 项操作','{count} failed or unresolved operations'],
+  briefDest:['主要去向','Main destinations'], briefMore:['另有 {count} 个去向','{count} more destinations'], briefRecord:['查看记录 #{seq}','View record #{seq}'],
   searchLabel:['搜索记录','Search history'], searchHint:['输入路径、批次号或 #编号','Path, batch ID, or #number'],
   kindLabel:['操作类型','Operation type'], allKinds:['全部类型','All types'],
   statusLabel:['状态','Status'], all:['全部状态','All states'],
@@ -571,6 +579,39 @@ for (const op of data.operations) {
 const batches = [...batchLatest.keys()].sort((a,b) => batchLatest.get(b).seq - batchLatest.get(a).seq);
 const issueBatchCount = batches.filter(r => batchStats.get(r).hasIssue).length;
 selectedBatch = batches[0] || '';
+function renderHistoryBrief() {
+  const host = $('historyBrief');
+  if (!data.operations.length) { host.innerHTML = `<strong>${esc(t('briefTitle'))}</strong><div>${esc(t('briefEmpty'))}</div>`; return; }
+  const counts = {move:0, rename:0, undo:0, redo:0, issues:0};
+  const destinations = new Map();
+  for (const op of data.operations) {
+    const status = op._last.status;
+    if (status === 'pending' || status === 'failed' || status === 'aborted') counts.issues++;
+    if (status !== 'done') continue;
+    if (op.direction === 'undo') counts.undo++;
+    else if (op.direction === 'redo') counts.redo++;
+    else if (op.kind === 'move' || op.kind === 'cross-move') counts.move++;
+    else if (op.kind === 'rename') counts.rename++;
+    if (!op.direction && (op.kind === 'move' || op.kind === 'cross-move' || op.kind === 'rename') && op.after) {
+      const target = summaryParent(op.after);
+      const entry = destinations.get(target) ?? {count:0, seq:op.id}; entry.count++; destinations.set(target, entry);
+    }
+  }
+  const lines = [counts.move ? t('briefMoves',{count:counts.move}) : '', counts.rename ? t('briefRenames',{count:counts.rename}) : '', counts.undo ? t('briefUndos',{count:counts.undo}) : '', counts.redo ? t('briefRedos',{count:counts.redo}) : '', counts.issues ? t('briefIssues',{count:counts.issues}) : ''].filter(Boolean);
+  if (!lines.length) lines.push(t('briefNoChanges'));
+  const ranked = [...destinations.entries()].sort((a,b) => b[1].count-a[1].count || a[0].localeCompare(b[0])).slice(0,4);
+  const hiddenDestinations = Math.max(0, destinations.size-ranked.length);
+  const destinationHtml = ranked.length ? `<li>${esc(t('briefDest'))} ${ranked.map(([path, item]) => `${esc(path)} (${item.count}) <button type="button" data-brief-seq="${item.seq}">${esc(t('briefRecord',{seq:item.seq}))}</button>`).join(' · ')}${hiddenDestinations ? ` · ${esc(t('briefMore',{count:hiddenDestinations}))}` : ''}</li>` : '';
+  host.innerHTML = `<strong>${esc(t('briefTitle'))}</strong><ul>${lines.map(line=>`<li>${esc(line)}</li>`).join('')}${destinationHtml}</ul>`;
+}
+function summaryParent(path) {
+  const value = String(path || '').replace(/[\\/]+$/, '');
+  const idx = Math.max(value.lastIndexOf('\\'), value.lastIndexOf('/'));
+  if (idx < 0) return '.';
+  if (idx === 0) return value[0];
+  if (idx === 2 && /^[A-Za-z]:[\\/]/.test(value)) return value.slice(0, 3);
+  return value.slice(0, idx);
+}
 // Default to compact table automatically when a single view has a huge number of operations.
 if (data.operations.length >= 120) viewMode = 'compact';
 
@@ -977,6 +1018,7 @@ function applyLanguage(next) {
     }
   }
   lastFlowKey = '';
+  renderHistoryBrief();
   renderAppMode();
   render();
   if (!preview && appMode === 'explorer') renderExplorer();
@@ -2017,6 +2059,12 @@ $('lastPage').addEventListener('click',() => {page = 999999; render();});
 $('pageInput').addEventListener('change', event => {
   const target = Number(event.target.value);
   if (Number.isFinite(target) && target >= 1) { page = target - 1; render(); }
+});
+$('historyBrief').addEventListener('click', event => {
+  const link = event.target.closest('[data-brief-seq]');
+  if (!link) return;
+  const op = bySeq.get(Number(link.dataset.briefSeq));
+  if (op) { $('status').value = 'all'; $('kind').value = 'all'; $('search').value = ''; selectedBatch = op.run; render(op); $('operation-' + op.id)?.focus(); }
 });
 $('operations').addEventListener('click',event => {
   const moreBtn = event.target.closest('[data-load-group]');

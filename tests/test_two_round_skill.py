@@ -15,6 +15,8 @@ import coverage
 import decisions
 import executor
 import progress
+import plan_feedback
+import plan_preferences
 import ui
 
 
@@ -107,6 +109,34 @@ class TwoRoundSkill(unittest.TestCase):
         (self.root / 'new.xlsx').touch()
         self.assertNotEqual(self.snapshot()['nextStep']['id'], 'no_changes')
 
+    def test_adult_media_can_resume_after_a_deferred_check_without_protection(self):
+        choice = '不分开，沿用原分类'
+        self.save(self.state / 'policy.json', dict(setup=dict(adult_separation=choice)))
+        album = self.node('R18_成人音声', actual=dict(what='音声专辑'))
+        (album / '01.wav').touch()
+        target = self.root / '音频'
+        target.mkdir()
+        packet = json.loads(self.cli('--round-two', '--fresh'))
+        self.assertEqual(packet['preferences']['setup']['adult_separation'], choice)
+        q, = packet['questions']
+        self.save(self.answers, [self.reply(q, mode='uncertain',
+            verification=dict(method='核对目录结构', findings='本次无法核对音轨内容'),
+            confirmation=dict(holds=False, confidence='low'))])
+        self.cli('--answers', self.answers)
+        self.assertFalse(self.board()['nodes'][0]['groups'][0]['batchEligible'])
+        self.assertFalse((self.state / 'markers.tsv').exists())
+        self.assertFalse(list(executor.skipped_probes(self.root, self.probe, [])))
+        resumed, = json.loads(self.cli('--round-two'))['questions']
+        self.assertEqual(resumed['unitIds'], q['unitIds'])
+        self.assertNotEqual(resumed['status'], 'confirmed')
+        self.save(self.answers, [self.reply(resumed, mode='move', target=str(target),
+            verification=dict(method='核对曲目清单和目录结构', findings='音轨属于同一专辑'))])
+        self.cli('--answers', self.answers)
+        group = self.board()['nodes'][0]['groups'][0]
+        self.assertTrue(group['batchEligible'])
+        self.assertEqual(group['suggest']['target'], str(target))
+        self.assertEqual(self.snapshot()['rounds']['verified'], 1)
+
     def test_rules_cannot_suppress_placement_or_stale_evidence(self):
         inbox = self.node('Inbox', 'split', actual=dict(what='class'))
         (self.root / '学习资料').mkdir()
@@ -129,6 +159,146 @@ class TwoRoundSkill(unittest.TestCase):
         self.assertEqual(self.board()['matchedAnswers'], 0)
         self.put('probe', inbox, action='split', actual=dict(what='client project'))
         self.assertNotEqual(changed['observationId'], self.evaluate()['aiQuestions'][0]['observationId'])
+
+    def test_shared_question_requires_all_current_user_choices(self):
+        for name in ('LoRA', 'AI 模型'):
+            self.node(name)
+        packet = json.loads(self.cli('--round-two', '--fresh'))
+        ids = [q['reviewId'] for q in packet['userDecisions']]
+        self.assertEqual(len(ids), 2)
+        question = dict(question='模型是否留在配置的位置？', reviewIds=ids)
+        self.save(self.answers, dict(answers=[], reviewQuestions=[question]))
+        self.cli('--answers', str(self.answers), '--fresh')
+        self.cli()
+        cards = [g for n in self.board()['nodes'] for g in n['groups']]
+        self.assertEqual(len(cards), 2)
+        for card in cards:
+            self.assertEqual(card['status'], 'user')
+            self.assertFalse(card['batchEligible'])
+            self.assertEqual(card['reviewQuestion']['question'], question['question'])
+        (self.probe / 'probe_LoRA.json').unlink()
+        self.assertNotIn(question['question'], json.dumps(self.board(), ensure_ascii=False))
+        self.cli('--answers', str(self.answers), '--fresh')
+        self.assertNotIn(question['question'], json.dumps(self.board(), ensure_ascii=False))
+
+    def test_feedback_replans_only_bound_groups_and_invalidates_prior_draft(self):
+        self.node('Guide')
+        self.node('Archive')
+        packet = json.loads(self.cli('--round-two', '--fresh'))
+        q, other = sorted(packet['questions'], key=lambda x: x['group'], reverse=True)
+        options = [dict(label='By title', preview=['Guide/Readme.txt'], recommended=True),
+                   dict(label='By type', preview=['Archive/Guide/Readme.txt'])]
+        self.save(self.answers, dict(answers=[self.reply(q, 'uncertain'), self.reply(other)],
+            reviewQuestions=[dict(question='File by title or type?', reviewIds=[q['reviewId']], options=options)]))
+        self.cli('--answers', str(self.answers), '--fresh')
+        board = self.board()
+        cards = {g['name']: g for n in board['nodes'] for g in n['groups']}
+        card = cards['Guide']
+        self.assertEqual(card['status'], 'user')
+        self.assertFalse(card['batchEligible'])
+        topic = card['reviewQuestion']
+        self.assertEqual(topic['options'][1]['label'], 'By type')
+        reply = dict(version=1, kind='question', scope=topic['id'], groups=[card['feedbackId']],
+                     choice=1, text='Keep the title intact')
+        offline = self.base / 'feedback.json'
+        self.save(offline, reply)
+        before = (self.state / 'decisions.json').read_bytes()
+        journal = executor.Journal(self.root)
+        token = plan_feedback.save(journal, board, reply)
+        self.assertEqual(plan_feedback.save(journal, board, reply), token)
+        self.assertEqual(json.loads(self.cli('--feedback'))[0]['status'], 'pending')
+        scoped = json.loads(self.cli('--feedback', token))
+        self.assertEqual(scoped, json.loads(self.cli('--feedback', str(offline))))
+        self.assertEqual(scoped['feedback']['selectedOption']['label'], 'By type')
+        self.assertEqual(scoped['feedback']['text'], reply['text'])
+        self.assertEqual(list(scoped['units']), q['unitIds'])
+        self.assertEqual([x['group'] for x in scoped['questions']], ['Guide'])
+        for bad in ([], [self.reply(other)], [self.reply(q), self.reply(q)]):
+            self.save(self.answers, bad)
+            self.cli('--feedback', token, '--answers', str(self.answers), expected=2)
+            self.assertEqual((self.state / 'decisions.json').read_bytes(), before)
+        self.save(self.answers, [self.reply(scoped['questions'][0], 'move', target='Archive')])
+        self.cli('--feedback', token, '--answers', str(self.answers))
+        updated = {g['name']: g for n in self.board()['nodes'] for g in n['groups']}
+        self.assertEqual(updated['Guide']['suggest']['target'], str(self.root / 'Archive'))
+        self.assertEqual(updated['Archive'], cards['Archive'])
+        self.assertNotEqual(updated['Guide']['units'][0]['sourceWitness'], card['units'][0]['sourceWitness'])
+        self.assertTrue(updated['Guide']['batchEligible'])
+        self.assertEqual(json.loads(self.cli('--feedback'))[0]['status'], 'inactive')
+        self.cli('--feedback', token, expected=2)
+        self.assertTrue((self.root / 'Guide').is_dir())
+
+    def test_root_notes_are_explicit_private_scoped_and_revision_checked(self):
+        self.node('Things')
+        journal = executor.Journal(self.root)
+        empty = plan_preferences.load(journal)
+        self.assertFalse((self.state / 'review').exists())
+        note = 'Keep example documentation under Examples'
+        entry = dict(revision=empty['revision'], notes=[note])
+        for bad in ([note, note], ['a' * 241], [''], [1], list(map(str, range(21)))):
+            with self.assertRaises(ValueError):
+                plan_preferences.update(journal, dict(entry, notes=bad))
+        current = plan_preferences.update(journal, entry)
+        with self.assertRaises(ValueError):
+            plan_preferences.update(journal, entry)
+        self.assertEqual(json.loads(self.cli('--round-two', '--fresh'))['preferences']['rootNotes'], [note])
+        self.cli('--fresh')
+        self.assertNotIn(note, (self.state / 'decisions.json').read_text(encoding='utf-8'))
+        self.assertNotIn(note, ui.render_html(self.root, self.board()))
+        other = self.base / 'other'
+        other.mkdir()
+        self.assertEqual(plan_preferences.load(executor.Journal(other))['notes'], [])
+        plan_preferences.update(journal, dict(current, notes=[]))
+        self.assertNotIn('rootNotes', json.loads(self.cli('--round-two'))['preferences'])
+        path = self.state / 'review' / 'preferences.json'
+        self.save(path, {'unrelated': 1})
+        with self.assertRaises(ValueError):
+            plan_preferences.update(journal, entry)
+        self.assertEqual(json.loads(path.read_text()), {'unrelated': 1})
+
+    def test_only_latest_saved_placement_difference_is_shown(self):
+        self.node('Guide')
+        self.node('Archive')
+        packet = json.loads(self.cli('--round-two', '--fresh'))
+        q, other = sorted(packet['questions'], key=lambda x: x['group'], reverse=True)
+        self.save(self.answers, [self.reply(q, 'move', target='Archive'), self.reply(other)])
+        self.cli('--answers', self.answers, '--fresh')
+        self.assertNotIn('comparison', self.board())
+        self.save(self.answers, [self.reply(q), self.reply(other)])
+        self.cli('--answers', self.answers, '--fresh')
+        board = self.board()
+        self.assertEqual(board['comparison']['removed'], 0)
+        changes = [g['previousPlacement'] for n in board['nodes'] for g in n['groups'] if 'previousPlacement' in g]
+        self.assertEqual(changes, [dict(status='verified', label='Archive')])
+        self.assertNotIn('previousPlacement', self.cli('--round-two'))
+        self.cli('--answers', self.answers, '--fresh')
+        self.assertNotIn('previousPlacement', json.dumps(self.board()))
+
+    def test_feedback_checks_members_and_keeps_user_decisions_out_of_ai_writes(self):
+        for name in ('LoRA', 'AI 模型'):
+            self.node(name)
+        packet = json.loads(self.cli('--round-two'))
+        ids = [q['reviewId'] for q in packet['userDecisions']]
+        self.save(self.answers, dict(answers=[], reviewQuestions=[dict(question='Where?', reviewIds=ids,
+                  options=[dict(label='unsafe', preview=['../outside'])])]))
+        self.cli('--answers', str(self.answers))
+        board = self.board()
+        cards = [g for n in board['nodes'] for g in n['groups']]
+        topic = cards[0]['reviewQuestion']
+        self.assertFalse(topic['options'])
+        reply = dict(version=1, kind='question', scope=topic['id'],
+                     groups=[g['feedbackId'] for g in cards], text='same folder')
+        for update in (dict(choice=0), dict(groups=reply['groups'][:1]), dict(text=' '),
+                       dict(actions=['move']), dict(kind='plan'), dict(scope='unknown')):
+            with self.assertRaises(ValueError):
+                plan_feedback.resolve(board, {**reply, **update})
+        token = plan_feedback.save(executor.Journal(self.root), board, reply)
+        scoped = json.loads(self.cli('--feedback', token))
+        self.assertEqual(len(scoped['userDecisions']), 2)
+        self.assertFalse(scoped['questions'])
+        self.save(self.answers, [{**packet['userDecisions'][0], 'mode': 'keep'}])
+        self.cli('--feedback', token, '--answers', str(self.answers), expected=2)
+        self.assertFalse((self.state / 'workbench-actions.tsv').exists())
 
     def test_same_answer_id_is_order_independent(self):
         self.node('One')
@@ -193,6 +363,8 @@ class TwoRoundSkill(unittest.TestCase):
             self.put(name, node, groups=[dict(name=name, units=['a'])])
         self.assertTrue(self.evaluate()['conflicts'])
         self.assertFalse(self.board()['nodes'])
+        self.assertEqual(len(self.board()['stageConflicts']), 1)
+        self.assertEqual(self.board()['protectedNodes'], [])
         self.assertFalse(self.snapshot()['stages']['s6']['ok'])
         self.assertTrue(any(r['status'] == 'ERROR' for r in self.rows()))
         self.assertBlocked(node / 'a')

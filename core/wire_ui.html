@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src __BOARD_CONNECT__; script-src 'unsafe-inline'; style-src 'unsafe-inline';">
-<title data-i18n="TidyFileTree · 连线工作台">TidyFileTree · 连线工作台</title>
+<title data-i18n="TidyFileTree · 整理方案">TidyFileTree · 整理方案</title>
 <style>
 :root{color-scheme:light dark;--bg:#f4f7fb;--paper:#fff;--tint:#eef3fa;--tint-2:#e5eefb;--ink:#142038;--muted:#586a84;--line:#d6e0ee;--accent:#245bcc;--accent-soft:#eaf1ff;--wire:#3470e7;--ok:#126b52;--ok-bg:#e8f7f1;--warn:#8c4a08;--warn-bg:#fff4e5;--danger:#b42318;--danger-bg:#fef0ef;--focus:#245bcc;--shadow:0 1px 2px rgba(15,28,50,.05)}
 @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1621;--paper:#172231;--tint:#1e2c40;--tint-2:#253750;--ink:#ebf2fc;--muted:#9cb0ca;--line:#2f425b;--accent:#8ab4ff;--accent-soft:#1c3150;--wire:#75a6ff;--ok:#78dbb9;--ok-bg:#17352c;--warn:#ffca85;--warn-bg:#3b2b18;--danger:#ff9b93;--danger-bg:#3c1e22;--focus:#8ab4ff;--shadow:0 1px 3px rgba(0,0,0,.3)}}
@@ -179,7 +179,7 @@ header:has(.report-nav) .brand-group{max-width:min(100%,320px)}
 #backToCards{display:none}
 .flag-conflict,.guidance .flag-conflict,.guidance .flag-stale{color:var(--danger)}
 .guidance .flag-user{color:var(--warn)}
-#overview form{float:right}
+#overview .dialog-head form{float:right}
 #overview h3{font-size:14px;margin:14px 0 6px;color:var(--muted)}
 #overviewBody,.guidance,.evidence{overflow-wrap:anywhere}
 .locate{display:flex;width:100%;text-align:left;justify-content:space-between;gap:10px;padding:9px 12px;border-radius:0;border-width:0 0 1px}
@@ -208,13 +208,79 @@ header:has(.report-nav) .brand-group{max-width:min(100%,320px)}
   .trees{grid-template-columns:1fr}
   #hint{overflow-wrap:anywhere;padding:6px 10px}
 }
+body.summary-mode{grid-template-rows:auto minmax(0,1fr)}
+.summary-mode :is(.status-bar,#board,#hint,#proposalsButton,#protectedButton,#reviewButton,#planButton){display:none}
+body:not(.summary-mode) #plan{display:none}
+#plan{overflow:auto;scrollbar-gutter:stable both-edges}
+.plan-wrap{max-width:1040px;margin:0 auto;padding:clamp(16px,4vw,48px) 18px 26px;overflow-wrap:anywhere}
+.plan-heading,.plan-actions,.plan-row,.plan-foot,.plan-pager,.plan-menu{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.plan-heading,.plan-row,.plan-foot{justify-content:space-between}
+.plan-heading h2{margin:0;font-size:clamp(23px,3vw,30px);letter-spacing:-.02em}
+.plan-wrap p{margin:6px 0;color:var(--muted)}
+.plan-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:18px;align-items:start;margin:22px 0}
+.plan-side{display:grid;gap:16px;min-width:0}
+.plan-box{border-radius:14px;background:var(--paper);border:1px solid var(--line);box-shadow:var(--shadow);padding:20px;min-width:0}
+.plan-box h3{font-size:16px;margin:0 0 12px}
+.plan-box h3 small,.plan-wrap small,#overviewBody small{color:var(--muted);font-weight:400}
+.plan-row{border:0;border-top:1px solid var(--line);padding:14px 4px;width:100%;text-align:left;border-radius:0;flex-wrap:nowrap}
+.plan-row strong{flex:1;min-width:0;overflow-wrap:anywhere}
+.plan-row .amount{font-variant-numeric:tabular-nums;color:var(--muted)}
+.plan-row .chev{font-size:19px;color:var(--accent)}
+.plan-row .brand-icon{margin:0 3px;background:var(--accent-soft)}
+.plan-notes{padding-left:20px;margin:0;line-height:1.65}
+.plan-notes li+li{margin-top:9px}
+.plan-notes li::marker{color:var(--accent)}
+.plan-notes span{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.plan-choice{background:var(--warn-bg);color:var(--warn);border:0;padding:13px;text-align:left;display:block;width:100%;margin:0 0 8px;font-weight:600}
+.plan-foot{padding:17px 0;border-top:1px solid var(--line)}
+.plan-foot .primary{padding:10px 16px}
+.plan-pager{justify-content:center;margin:12px 0 0;font-size:13px}
+.plan-menu{margin:12px 0}
+.plan-menu input,.plan-menu select{min-width:0;max-width:100%;flex:1}
+#overviewBody textarea{box-sizing:border-box;width:100%;min-height:100px;background:var(--tint);color:var(--ink);border:1px solid var(--line);padding:12px;font:inherit;border-radius:8px}
+#overviewBody .locate{flex-wrap:wrap}
+.plan-alert{color:var(--danger);padding:8px 0}
+#planRisks{display:flex;width:100%;align-items:center;justify-content:space-between;padding:10px 12px;color:var(--ink);background:var(--tint);border-color:var(--line)}
+#planRisks::after{content:"›";font-weight:600;color:var(--accent)}
+#planRisks:hover{border-color:var(--accent)}
+.strategies{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:10px;margin:10px 0 14px}
+.strategy{border:1px solid var(--line);background:var(--paper);border-radius:11px;display:flex;flex-direction:column;gap:8px;padding:14px;min-width:0;cursor:pointer}
+.strategy:hover,.strategy:has(:checked){border-color:var(--accent);background:var(--accent-soft)}
+.strategy input{margin:0;accent-color:var(--accent)}
+.strategy pre{margin:0;line-height:1.65;flex:1;border:0;font-family:Consolas,monospace}
+.strategy .recommended{color:var(--ok);background:var(--ok-bg);padding:3px 8px;border-radius:8px}
+#overviewBody summary{margin:12px 0;color:var(--accent);cursor:pointer}
+.feedback-label{display:block;margin:14px 0 6px;font-weight:600}
+#overviewBody #requestText{display:block;margin-top:6px;min-height:72px;resize:vertical;font-weight:400}
+#feedbackResult{color:var(--warn)}
+#branchDest,#branchSearch,#branchPick{display:block;box-sizing:border-box;width:100%;max-width:100%;margin:5px 0 12px;padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);font:inherit}
+#branchPreview,#preferenceResult{color:var(--accent)}
+#overviewBody .plan-box{margin-top:12px;box-shadow:none}
+#overviewBody .plan-box label{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+#overviewBody .plan-box :is(select,input){min-width:0;max-width:100%;flex:1 1 150px}
+#overviewBody .plan-box .plan-menu{margin-bottom:0}
+#riskRows .plan-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px}
+#riskRows .plan-row small{grid-column:1}
+#riskRows .plan-row button{grid-column:2;grid-row:1 / 3;max-width:135px;white-space:normal}
+#overviewBody #preferenceNotes{display:block;margin-top:8px;resize:vertical}
+#saveState{background:var(--warn-bg);color:var(--warn);padding:6px 10px;font-size:13px;border-radius:6px;overflow-wrap:anywhere}
+header:has(#saveState:not([hidden])){flex-wrap:wrap}
+.plan-count{display:inline-block;border-radius:12px;background:var(--accent-soft);color:var(--accent);padding:3px 9px;font-size:13px;margin-left:5px}
+@media(max-width:740px){
+  .plan-grid{grid-template-columns:minmax(0,1fr);gap:12px;margin:14px 0}
+  .plan-wrap{padding:16px 0}.plan-box{padding:14px}.plan-row{padding:10px 2px}
+  .plan-heading,.plan-foot{padding-left:4px;padding-right:4px}
+  .plan-side{gap:12px}.plan-actions{gap:5px}
+}
 </style>
 </head>
-<body>
+<body class="summary-mode">
 <header>
-  <div class="brand-group"><span class="brand-icon" aria-hidden="true"></span><div><h1 data-i18n="TidyFileTree 连线工作台">TidyFileTree 连线工作台</h1><small title="__ROOT__">__ROOT__</small></div></div>
+  <div class="brand-group"><span class="brand-icon" aria-hidden="true"></span><div><h1>TidyFileTree</h1><small title="__ROOT__">__ROOT__</small></div></div>
   <!--REPORT_NAV-->
+  <span id="saveState" role="status" hidden></span>
   <div class="actions">
+    <button id="planButton" data-i18n="返回方案">返回方案</button>
     <select id="language" aria-label="语言" data-i18n-aria-label="语言"><option value="zh-CN">简体中文</option><option value="en">English</option></select>
     <button id="undoButton" class="ghost-btn" aria-label="撤销连线" data-i18n-aria-label="撤销连线" data-i18n="撤销">撤销</button>
     <button id="redoButton" class="ghost-btn" aria-label="重做连线" data-i18n-aria-label="重做连线" data-i18n="重做">重做</button>
@@ -224,6 +290,7 @@ header:has(.report-nav) .brand-group{max-width:min(100%,320px)}
     <button id="theme" class="ghost-btn" aria-label="切换明暗主题" data-i18n-aria-label="切换明暗主题">◐</button>
   </div>
 </header>
+<main id="plan" tabindex="-1"><div class="plan-wrap" id="planContent"></div></main>
 <div class="status-bar">
   <div class="status-metrics">
     <span class="metric-pill" id="decideMetric"></span>
@@ -235,6 +302,7 @@ header:has(.report-nav) .brand-group{max-width:min(100%,320px)}
     <button type="button" class="wire-mode-btn" id="focusWiresBtn" aria-pressed="false" hidden></button>
   </div>
   <div class="draft-tools">
+    <button id="batchVisible" type="button" hidden></button>
     <button id="batch" class="ghost-btn" type="button" hidden></button>
     <button id="byTarget" type="button" data-i18n="按去向查看">按去向查看</button>
     <button id="compare" type="button" data-i18n="整理前后">整理前后</button>
@@ -275,7 +343,7 @@ header:has(.report-nav) .brand-group{max-width:min(100%,320px)}
       <div class="cli-box-head"><span data-i18n="后续终端命令">后续终端命令</span><span><button type="button" class="card-btn" id="copyPreviewCmd" data-i18n="复制预演命令">复制预演命令</button> <button type="button" class="card-btn" id="copyApplyCmd" data-i18n="复制执行命令">复制执行命令</button></span></div>
       <code id="previewCmdText"></code>
     </div>
-    <pre id="reviewText"></pre>
+    <details id="reviewList"><summary data-i18n="完整清单">完整清单</summary><pre id="reviewText"></pre></details>
     <section id="corrections"><h3 data-i18n="本地分类修正（可选）">本地分类修正（可选）</h3><p class="meta" data-i18n="可选：记录你改选的原因，仅保存在本地，不会上传也不会移动文件。">可选：记录你改选的原因，仅保存在本地，不会上传也不会移动文件。</p><div id="correctionRows"></div></section>
   </div>
   <div class="dialog-actions"><form method="dialog"><button data-i18n="关闭">关闭</button></form>
@@ -304,6 +372,8 @@ function t(source, values={}) {
   return message.replace(/\{([a-z]+)\}/g, (placeholder, name) => values[name] ?? placeholder);
 }
 const KEEP = '@keep';
+async function startBoard() {
+/*PLAN_VIEW*/
 const tierLabels = {direct:'直接定',verify:'常规核验',full:'完整验证'};
 const storageKey = 'tidy-file-tree-wires-v2:' + DATA.root;
 const themeKey = 'tidy-file-tree-theme';
@@ -379,14 +449,18 @@ function parseCustomTargets(raw) {
   const saved = JSON.parse(raw);
   return Array.isArray(saved) ? saved : [];
 }
-function addCustomTargetPath(label) {
+function customTargetPath(label) {
   if (typeof label !== 'string') return;
   const parts = label.split('/');
   if (!parts.length || parts.some(p => !p || p === '.' || p === '..' || /[\\/:*?"<>|\x00-\x1f]/.test(p) || /[ .]$/.test(p))) return;
-  const path = DATA.root.replace(/[\\/]$/, '') + rootSep + parts.join(rootSep);
+  return DATA.root.replace(/[\\/]$/, '') + rootSep + parts.join(rootSep);
+}
+function addCustomTargetPath(label) {
+  const path = customTargetPath(label);
+  if (!path) return;
   customTargets.add(label);
   if (!targets.has(path)) {
-    const zone = {path, label, depth:parts.length, files:0, new:true};
+    const zone = {path, label, depth:label.split('/').length, files:0, new:true};
     targets.set(path,zone);
     DATA.zones.push(zone);
   }
@@ -397,7 +471,44 @@ function allowedAssignment(id,target) {
   const rename = renameChoices.get(id);
   return rename ? target === KEEP || Boolean(rename.token && target === rename.token) : targets.has(target);
 }
-const currentSavedPlaces = readSetting(storageKey, null, parsePlaces);
+// Small drafts retain the v2 format. After exceeding its quota this root stays
+// in IndexedDB so undo and later edits cannot resurrect an older small draft.
+const largeDraftMarker = 'indexeddb-v1';
+let largeDraft = readSetting(storageKey,null,raw=>raw === largeDraftMarker);
+let database, pendingWrites = 0, storageWarning = '';
+function storageStatus(message) {
+  storageWarning = message;
+  $('saveState').hidden = !message;
+  $('saveState').textContent = t(message);
+}
+async function draftRecord(value) {
+  database ??= new Promise((resolve,reject)=>{
+    const req = indexedDB.open('tidy-file-tree-drafts',1);
+    req.onupgradeneeded = () => req.result.createObjectStore('drafts');
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = req.onblocked = () => reject(new Error('Local storage unavailable'));
+  });
+  const db = await database;
+  return new Promise((resolve,reject)=>{
+    const tx = db.transaction('drafts',value === undefined ? 'readonly' : 'readwrite');
+    const store = tx.objectStore('drafts');
+    const req = value === undefined ? store.get(storageKey) : store.put(value,storageKey);
+    tx.oncomplete = () => resolve(req.result);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+let currentSavedPlaces;
+if (largeDraft) {
+  storageStatus('正在恢复本地草稿…');
+  try {
+    currentSavedPlaces = await draftRecord();
+    if (!Array.isArray(currentSavedPlaces)) throw new Error();
+    storageStatus('');
+  } catch {
+    currentSavedPlaces = [];
+    storageStatus('无法恢复本地草稿，请检查浏览器存储设置。');
+  }
+} else currentSavedPlaces = readSetting(storageKey, null, parsePlaces);
 const savedPlaces = currentSavedPlaces ?? readSetting('tidy-file-tree-wires-v1:' + DATA.root,
   'packtidy-wires-v1:' + DATA.root, parsePlaces) ?? [];
 for (const entry of savedPlaces) {
@@ -410,7 +521,7 @@ for (const entry of savedPlaces) {
 function needsUser(g) {
   return (g.status === 'user' || !g.status) && state(g).count < g.keys.length;
 }
-let currentTab = groups.some(needsUser) ? 'user' : groups.some(g => needsDecision(g) && state(g).count < g.keys.length) ? 'decide' : groups.some(isSuggestedMove) ? 'moves' : 'all';
+let currentTab = 'all';
 const savedTheme = readSetting(themeKey, 'packtidy-theme', raw => {
   if (raw === 'light' || raw === 'dark') return raw;
 });
@@ -488,14 +599,36 @@ function recommended(g) {
   return g && verified(g) && targets.has(g.suggest.target) ? g.suggest.target : null;
 }
 function unresolvedPlaces() {return [...invalidatedPlaces].filter(key => !places.has(key));}
-function save() {
-  try {
-    const saved = [...places].map(([id,target]) => [id,target,sourceWitnesses.get(id) ?? null]);
-    for (const id of unresolvedPlaces()) saved.push([id,null,null]);
-    localStorage.setItem(storageKey,JSON.stringify(saved));
-  } catch (_) {}
+async function save() {
   updateHistoryButtons();
+  const saved = [...places].map(([id,target]) => [id,target,sourceWitnesses.get(id) ?? null]);
+  for (const id of unresolvedPlaces()) saved.push([id,null,null]);
+  if (!largeDraft) {
+    try {
+      localStorage.setItem(storageKey,JSON.stringify(saved));
+      storageStatus('');
+      return;
+    } catch {largeDraft = true;}
+  }
+  pendingWrites++;
+  $('reviewButton').disabled = true;
+  storageStatus('正在保存草稿…');
+  try {
+    await draftRecord(saved);
+    localStorage.setItem(storageKey,largeDraftMarker);
+    if (pendingWrites === 1) storageStatus('');
+  } catch {
+    storageStatus('草稿未保存，刷新会丢失更改。请先导出。');
+  } finally {
+    if (!--pendingWrites) {
+      $('reviewButton').disabled = false;
+      if ($('planReview')) $('planReview').disabled = !places.size;
+    }
+  }
 }
+window.addEventListener('beforeunload',e=>{
+  if (pendingWrites) {e.preventDefault(); e.returnValue = true;}
+});
 function snapshot() {undoStack.push([...places]); if (undoStack.length > 100) undoStack.shift(); redoStack.length=0; updateHistoryButtons();}
 function updateHistoryButtons() {$('undoButton').disabled=!undoStack.length; $('redoButton').disabled=!redoStack.length;}
 function restore(next,stack) {stack.push([...places]); places.clear(); for (const [k,v] of next) places.set(k,v); active=pointer=null; save(); refresh();}
@@ -551,8 +684,8 @@ function visibleGroups() {
     const {count} = state(g);
     if (filterTarget) return g.keys.some(k => places.get(k) === filterTarget);
     if (query) return g._hay.includes(query);
-    if (currentTab === 'user') return g.status === 'user' || !g.status;
-    if (currentTab === 'decide') return needsDecision(g);
+    if (currentTab === 'user') return needsUser(g);
+    if (currentTab === 'decide') return needsDecision(g) && !needsUser(g) && count < g.keys.length;
     if (currentTab === 'moves') return isSuggestedMove(g);
     if (currentTab === 'linked') return count > 0;
     return true;
@@ -621,7 +754,7 @@ function renderGroup(g, listLen) {
   } else if (s.count) {
     statusBadge = `<span class="badge partial">${esc(t('已指定 {count}/{total}',{count:s.count,total:g.keys.length}))}</span>`;
   } else if (needsDecision(g)) {
-    statusBadge = `<span class="badge decide">${esc(t('待确认'))}</span>`;
+    statusBadge = `<span class="badge decide">${esc(t(needsUser(g) ? '需你选择' : '待复核'))}</span>`;
   }
   const portClass = s.target === KEEP ? ' filled-keep' : s.count ? ' filled' : '';
   const cardClasses = ['card'];
@@ -653,7 +786,7 @@ function renderGroup(g, listLen) {
     </details>
   </article>`;
 }
-function renderLeft() {
+function renderLeft(batch = batchCandidates()) {
   const list = visibleGroups();
   ensureFocus(list);
   const query = $('groupSearch').value.trim();
@@ -669,13 +802,17 @@ function renderLeft() {
   $('left').innerHTML = slice.length ? slice.map(g => renderGroup(g, list.length)).join('') + moreBtn : `<p class="empty">${emptyMsg}</p>`;
   const counts = {
     user: groups.filter(needsUser).length,
-    decide: groups.filter(g => needsDecision(g) && state(g).count < g.keys.length).length,
+    decide: groups.filter(g => needsDecision(g) && !needsUser(g) && state(g).count < g.keys.length).length,
     moves: groups.filter(isSuggestedMove).length,
     linked: groups.filter(g => state(g).count > 0).length,
     all: groups.length,
   };
   $('viewTabs').querySelector('[data-tab="user"]').hidden = !groups.some(g => g.status === 'user' || !g.status);
-  const tabLabels = {user:'需你选择',decide:'待确认',moves:'建议移动',linked:'已安排',all:'全部'};
+  const tabLabels = {user:'需你选择',decide:'待复核',moves:'建议移动',linked:'已安排',all:'全部'};
+  const scope = new Set(list);
+  const matching = batch.filter(g=>scope.has(g)).length;
+  $('batchVisible').hidden = !matching || list.length === groups.length;
+  $('batchVisible').textContent = t('仅采纳筛选结果 · {count} 组',{count:matching});
   for (const btn of $('viewTabs').querySelectorAll('.tab')) {
     const id = btn.dataset.tab;
     btn.setAttribute('aria-selected', String(currentTab === id && !query && !filterTarget));
@@ -767,20 +904,24 @@ function batchCandidates() {
   const conflicts = computeConflicts(plannedActions(draft));
   return candidates.filter(g => g.suggest.target === KEEP || !g.units.some(u => conflicts.has(normalizePath(u.source))));
 }
-$('batch').onclick = () => {
-  const list = batchCandidates();
+function adopt(list) {
   if (!list.length) return;
   snapshot();
   for (const g of list) for (const k of g.keys) places.set(k,g.suggest.target);
   active = pointer = null;
   selectionNotice = t('已将 {count} 组加入草稿，可撤销。文件未变动。',{count:list.length});
   save(); refresh();
+}
+$('batch').onclick = () => adopt(batchCandidates());
+$('batchVisible').onclick = () => {
+  const scope = new Set(visibleGroups());
+  adopt(batchCandidates().filter(g=>scope.has(g)));
 };
 
 function openOverview(title,html) {
   $('overviewTitle').textContent = t(title);
   $('overviewBody').innerHTML = html;
-  $('overview').showModal();
+  if (!$('overview').open) $('overview').showModal();
   $('overviewBody').scrollTop = 0;
 }
 $('byTarget').onclick = () => {
@@ -805,14 +946,7 @@ $('byTarget').onclick = () => {
 $('overviewBody').onclick = event => {
   const item = event.target.closest('[data-locate]');
   if (!item) return;
-  $('overview').close();
-  active = pointer = filterTarget = null;
-  currentTab = 'all';
-  $('groupSearch').value = '';
-  focusedGroupId = item.dataset.locate;
-  openGroups.add(focusedGroupId);
-  refresh();
-  $('left').querySelector('.focused')?.scrollIntoView({block:'center'});
+  showDetails(item.dataset.locate);
 };
 function changeTree(paths) {
   const tree = new Map();
@@ -845,15 +979,16 @@ $('compare').onclick = () => {
 function refresh() {
   const actions = plannedActions();
   currentConflicts = computeConflicts(actions);
+  const batch = batchCandidates();
   if (filterTarget && ![...places.values()].includes(filterTarget)) filterTarget = null;
-  renderLeft(); renderRight();
+  if (!inPlan()) {renderLeft(batch); renderRight();}
   let keepCount = 0;
   for (const target of places.values()) if (target === KEEP) keepCount++;
   const moveCount = actions.filter(a => a.row[0] === 'move').length;
   const renameCount = actions.length - moveCount;
   const undecided = groups.filter(g => needsDecision(g) && state(g).count < g.keys.length).length;
   $('decideMetric').className = 'metric-pill ' + (undecided ? 'warn' : 'ok');
-  $('decideMetric').textContent = undecided ? t('{count} 组待确认',{count:undecided}) : t('待确认项已处理完');
+  $('decideMetric').textContent = undecided ? t('待选择或复核 {count} 组',{count:undecided}) : t('待确认项已处理完');
   $('moveMetric').textContent = renameCount
     ? t('已安排移动 {moves} 项、改名 {renames} 项',{moves:moveCount,renames:renameCount})
     : t('已安排移动 {count} 项',{count:moveCount});
@@ -865,13 +1000,13 @@ function refresh() {
   const propCount = Object.keys(DATA.proposedCategories).length;
   $('proposalsButton').hidden = !propCount;
   $('proposalsButton').textContent = t('候选类别 {count}',{count:propCount});
-  const batch = batchCandidates();
   $('batch').hidden = !batch.length;
-  $('batch').textContent = t('全部采用到草稿 · {count} 组',{count:batch.length});
+  $('batch').textContent = t('全范围采纳 · {count} 组',{count:batch.length});
   $('batch').title = t('仅采用已核实且未手动安排的整组建议，包含保留原位。');
   const actionCount = moveCount + renameCount;
   const reviewLabel = LIVE ? ['查看预演', '查看预演（{count} 项）'] : ['导出计划', '导出计划 ({count})'];
   $('reviewButton').textContent = t(reviewLabel[Number(actionCount > 0)], {count:actionCount});
+  if (inPlan()) {renderPlan(batch); return;}
   $('conflictPill').hidden = !currentConflicts.size;
   if (currentConflicts.size) $('conflictPill').textContent = t('存在 {count} 处路径冲突',{count:currentConflicts.size});
   $('targetFilterChip').hidden = !filterTarget;
@@ -1004,6 +1139,7 @@ function wireMatchesFocus(group, unit, target) {
   return false;
 }
 function draw() {
+  if (inPlan()) return;
   const canvas = $('wires'), board = $('board').getBoundingClientRect();
   const left = $('left').getBoundingClientRect(), right = $('right').getBoundingClientRect();
   const ports = new Map([...$('left').querySelectorAll('[data-source]')].map(p => [p.dataset.unit || p.dataset.group,p]));
@@ -1381,6 +1517,7 @@ function showReview() {
   $('copyPreviewCmd').onclick = () => copyText(previewCmd, $('copyPreviewCmd'), '复制预演命令');
   $('copyApplyCmd').onclick = () => copyText(applyCmd, $('copyApplyCmd'), '复制执行命令');
   $('reviewText').textContent = sections.map(([name,items]) => `## ${name} (${items.length})\n${items.join('\n') || t('（无）')}`).join('\n\n');
+  $('reviewList').open = unitKeys.size <= 20;
   $('downloadActions').disabled = !exportRows.length;
   const changed = [];
   for (const g of groups) {
@@ -1480,6 +1617,7 @@ window.foState = () => ({total:unitKeys.size,linked:places.size,placements:Objec
 window.foPending = () => groups.filter(g => state(g).count < g.keys.length).map(g => ({node:g.node.name,group:g.name}));
 function applyLanguage(next) {
   language = next;
+  storageStatus(storageWarning);
   document.documentElement.lang = language;
   /*REPORT_LANGUAGE*/
   $('language').value = language;
@@ -1501,6 +1639,8 @@ function applyLanguage(next) {
 }
 $('language').addEventListener('change', event => applyLanguage(event.target.value));
 applyLanguage(language);
+}
+startBoard();
 </script>
 </body>
 </html>

@@ -12,12 +12,14 @@ import re
 import sys
 
 import decisions
+import plan_feedback
 from decisions import group_key
 from executor import Journal, artifact_has_signature, guard, rename_target, reviewed_identity, write_artifact
 import rules
 from safety import assert_no_links, block_kind, key, nested_policy_verdict, read_path_check, within
 
 TEMPLATE = Path(__file__).with_name('wire_ui.html')
+PLAN_MODULES = ('plan_view', 'plan_edit', 'plan_sample', 'plan_risks')
 ENGLISH_MESSAGES = Path(__file__).with_name('wire_ui.en.json')
 TIERS = ('direct', 'verify', 'full')
 
@@ -72,7 +74,7 @@ def load_probes(probe_dir, root, protection):
                     protected_nodes.append({
                         'name': Path(raw_path).name or raw_path,
                         'path': raw_path,
-                        'action': str(data.get('action') or 'skip'),
+                        'action': 'skip',
                         'reason': str(exc) if isinstance(exc, ValueError) else '命中保护规则',
                     })
             continue
@@ -181,6 +183,9 @@ def rename_proposal(path, name, root, protection, witness_for):
 def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
     witness_for = lru_cache(maxsize=8192)(source_witness)
     probes, inventory, groups, protected_nodes = load_probes(probe_dir, root, protection)
+    stage_conflicts = [item for item in protected_nodes if item['action'] == 'conflict']
+    protected_nodes = [item for item in protected_nodes if item['action'] != 'conflict']
+    review_sets = {}
     snapshots = decision_index(snapshot, root)
 
     @lru_cache(maxsize=8192)
@@ -207,6 +212,17 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
     unmatched = []
     matched_answers = 0
     withheld_nodes = set()
+    comparison = snapshot.get('comparison') if snapshots else None
+    compare = (isinstance(comparison, dict) and context is not None
+               and snapshot.get('contextId') == context.full
+               and type(comparison.get('removed')) is int and comparison['removed'] >= 0
+               and isinstance(comparison.get('generated'), str))
+
+    @lru_cache(maxsize=8192)
+    def previous_label(old):
+        target = allowed_path(Path(root) / old, root, protection)
+        return Path(target).relative_to(root).as_posix() if target else None
+
     index = decisions.UnitIndex(root, probes, inventory, groups, protection)
     known_units = {}
     for ident, candidate in index.sources():
@@ -222,6 +238,7 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
         items = []
         for group in node['groups']:
             record = snapshots.get((key(path), group['id'])) or {}
+            question = record.get('reviewQuestion')
             expired = bool(record and context and not context.accepts(snapshot, record, group))
             if expired:
                 record = {}
@@ -286,6 +303,10 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
                 for unit in units:
                     if unit['sourceWitness']:
                         unit['sourceWitness'] = 'user-decision:' + unit['sourceWitness']
+            if record.get('appliedFeedback'):
+                for unit in units:
+                    if unit['sourceWitness']:
+                        unit['sourceWitness'] = decisions._digest([unit['sourceWitness'], record['appliedFeedback']])
             ai = suggestion.get('aiJudgement')
             evidence = suggestion.get('evidence')
             if not isinstance(evidence, list):
@@ -341,12 +362,39 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
                             'reason': suggestion.get('reason'),
                             'evidence': evidence}
             })
+            previous = record.get('previousPlacement')
+            if expired or status == 'stale':
+                compare = False
+            if compare and isinstance(previous, dict) and not node['withheld'] and stored:
+                before = previous.get('status')
+                if before in ('absent', 'pending', 'boundary', 'conflict', 'user', 'stale', 'verified'):
+                    change = {'status': before}
+                    old = previous.get('target')
+                    if before == 'verified' and old == '@keep':
+                        change['keep'] = True
+                    elif before == 'verified' and isinstance(old, str):
+                        change['label'] = previous_label(old)
+                    items[-1]['previousPlacement'] = change
+            if (status == 'user' and context and not node['withheld'] and isinstance(question, dict)
+                    and isinstance(question.get('id'), str) and isinstance(question.get('question'), str)
+                    and 1 <= len(question['question']) <= 240
+                    and record.get('reviewId') == decisions.review_id(
+                        node, dict(group, observationId=record.get('observationId')), context.full)):
+                options = plan_feedback.option_list(question.get('options'))
+                review_sets.setdefault((question['id'], question['question'], decisions._digest(options)), []).append(
+                    (record['reviewId'], items[-1], options))
         nodes.append({'id': node['id'], 'path': path, 'name': node['name'], 'groups': items,
                       'action': node.get('action'), 'label': node.get('label') or '',
                       'renameTo': node.get('rename_to'),
                       'confidence': node.get('confidence'),
                       'why': node.get('unit_why') or '',
                       'units': node.get('total_units')})
+
+    # Discard the whole question if any member is missing, hidden or stale.
+    for (ident, title, _), members in review_sets.items():
+        if decisions._digest(sorted(i for i, _, _ in members)) == ident:
+            for _, item, options in members:
+                item['reviewQuestion'] = {'id': ident, 'question': title, 'options': options}
 
     # Rename approval is independent of any S3 moves within the same node.
     # Other node-level choices only need a fallback card when there are no groups.
@@ -391,6 +439,7 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
         fp = group_key({'name': leaf, 'units': [p_path]})
         item = {
             'id': ('rename:' if rename is not None else 'node:') + fp,
+            'status': 'boundary' if act in ('uncertain', 'unclear') else 'user',
             'name': leaf,
             'count': 1,
             'units': [{'id': [movable or p_path, 1], 'label': leaf, 'source': movable,
@@ -435,12 +484,20 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
             members = record.get('members')
             if isinstance(members, list) and members and all(isinstance(m, str) and m in visible_names for m in members):
                 proposals[title] = record
-    return {
+    board = {
         'root': str(root), 'generated': datetime.now().isoformat(timespec='minutes'),
         'caseInsensitive': os.name == 'nt', 'nodes': nodes, 'zones': list(destinations.values()),
         'proposedCategories': proposals, 'matchedAnswers': matched_answers,
-        'protectedNodes': protected_nodes,
+        'protectedNodes': protected_nodes, 'stageConflicts': stage_conflicts,
     }
+    if compare and not withheld_nodes:
+        board['comparison'] = {k: comparison[k] for k in ('generated', 'removed')}
+    elif comparison:
+        for node in nodes:
+            for group in node['groups']:
+                group.pop('previousPlacement', None)
+    plan_feedback.bind_board(board)
+    return board
 
 
 def render_html(root, data, *, lang='zh-CN', live=False):
@@ -450,11 +507,16 @@ def render_html(root, data, *, lang='zh-CN', live=False):
         raise ValueError('Unsupported board language')
     payload = json.dumps(data, ensure_ascii=False).replace('<', r'\u003c')
     template = with_navigation(TEMPLATE.read_text(encoding='utf-8'), 'workbench' if live else None)
+    scripts = [TEMPLATE.with_name(name + '.js').read_text(encoding='utf-8') for name in PLAN_MODULES]
+    template = template.replace('/*PLAN_VIEW*/', '\n'.join(scripts))
     before, marker, after = template.partition('__TIDY_FILE_TREE_DATA__')
     script_start, locale_marker, script_end = after.partition('__BOARD_MESSAGES__')
     if not marker or not locale_marker:
         raise ValueError('Missing data or language catalog placeholder in board template')
     messages = json.loads(ENGLISH_MESSAGES.read_text(encoding='utf-8'))
+    for name in PLAN_MODULES[1:]:
+        translations = json.loads(TEMPLATE.with_name(name + '.en.json').read_text(encoding='utf-8'))
+        messages.update({k: v for k, v in translations.items() if k not in messages})
     catalog = json.dumps(messages, ensure_ascii=False).replace('<', r'\u003c')
     title = escape(str(root))
     connect_src = "'self'" if live else "'none'"
@@ -498,9 +560,10 @@ def main():
         root = journal.root
         board = board_for_root(journal, probe=args.probe, decisions_path=args.decisions)
         out = Path(args.out) if args.out else journal.state_dir/'ui.html'
-        signature = '<title data-i18n="TidyFileTree · 连线工作台">'.encode('utf-8')
+        signatures = [f'<title data-i18n="TidyFileTree · {title}">'.encode('utf-8')
+                      for title in ('整理方案', '连线工作台')]
         write_artifact(out, render_html(root, board, lang=args.lang).encode('utf-8'),
-                       owns_existing=lambda path: artifact_has_signature(path, signature))
+                       owns_existing=lambda path: any(artifact_has_signature(path, sig) for sig in signatures))
     except (OSError, ValueError) as exc:
         prefix = 'Could not generate the review board' if args.lang == 'en' else '无法生成连线工作台'
         ap.error(f'{prefix}: {exc}')

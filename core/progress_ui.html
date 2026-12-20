@@ -185,6 +185,22 @@ tr:hover td{background:var(--surface-2)}
   #folders td:nth-child(3){flex-basis:100%}
   #folders td[data-title]::before{content:attr(data-title) ' ';color:var(--muted)}
 }
+.wrap{max-width:1120px}
+#folders>summary,#diagnostics>summary{cursor:pointer;font-size:14px;color:var(--muted);padding:12px 2px}
+#folders,#diagnostics{margin:0;border-top:1px solid var(--border)}
+#journey{display:flex;flex-direction:column;gap:0;border-radius:14px;overflow:hidden;background:var(--surface);border:1px solid var(--border);margin:20px 0}
+#journey .step{display:grid;grid-template-columns:100px 1fr 1fr;gap:12px;padding:15px 20px;align-items:center;box-shadow:none;border:0;border-bottom:1px solid var(--border);border-radius:0}
+#journey .step:last-child{border-bottom:0}
+#journey .step-name,#journey .step-val{margin:0}
+#journey .step-val{text-align:right}
+#journey .bar{display:none;grid-column:2/-1}
+#journey :is(.active,.issue) .bar{display:block}
+#journey .wait{color:var(--muted)}
+@media(max-width:600px){
+  #journey .step{grid-template-columns:90px minmax(0,1fr);gap:4px 14px;padding:12px}
+  #journey .step-val{grid-column:2;text-align:left}
+  #journey .step-top{gap:4px;flex-wrap:wrap}
+}
 </style>
 </head>
 <body>
@@ -217,9 +233,8 @@ tr:hover td{background:var(--surface-2)}
   <div id="quarantineBanner" class="banner warn" hidden></div>
 
   <section id="journey" class="stepper"></section>
-  <section id="metrics" class="metrics" aria-label="Key metrics"></section>
-
-  <div id="folders">
+  <details id="folders">
+    <summary id="folderLabel"></summary>
     <section class="card">
       <div class="card-head">
         <h2 id="nodesTitle" class="card-title">目录阶段进度</h2>
@@ -253,9 +268,10 @@ tr:hover td{background:var(--surface-2)}
       </div>
     </section>
 
-  </div>
+  </details>
   <details id="diagnostics">
     <summary id="diagnosticsTitle"></summary>
+    <section id="metrics" class="metrics" aria-label="Key metrics"></section>
     <section id="stepper" class="stepper" aria-label="Pipeline stages"></section>
     <aside class="side">
       <section class="card">
@@ -658,6 +674,7 @@ function render() {
     counts[category]++;
     return {...n,stage,category};
   });
+  $('folderLabel').textContent = t('nodesTitle') + ' · ' + t('nodesSub', {total: allNodes.length});
   $('nodesTitle').textContent = t('nodesTitle');
   $('nodesSub').textContent = t('nodesSub', {total: allNodes.length});
   $('searchBox').placeholder = t('searchHint');
@@ -819,6 +836,13 @@ $('themeBtn').addEventListener('click', () => {
   try { localStorage.setItem(themeKey, next); } catch (_) {}
 });
 
+function followFolderLink() {
+  if (location.hash === '#folders') $('folders').open = true;
+  else if (!location.hash) $('folders').open = false;
+}
+window.addEventListener('hashchange',followFolderLink);
+document.querySelector('a[data-url="#folders"]')?.addEventListener('click',()=>{$('folders').open=true;});
+followFolderLink();
 render();
 if (cfg.live) startStream();
 </script>

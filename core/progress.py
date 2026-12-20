@@ -14,6 +14,8 @@ import webbrowser
 
 import apply_state
 import decisions
+import plan_feedback
+import plan_preferences
 from coverage import SKIP_NAMES, grouping_coverage, unit_count, valid_action, unlisted_children, scope_index
 from executor import (ACTION_FIELDS, PLAN_REVIEW_FORMAT, TRACKED_PLANS, WORKBENCH_PLAN, Journal, ReferenceIndex, apply,
                       actions_digest, active_events, artifact_has_signature,
@@ -1133,7 +1135,9 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
             if self.headers.get('Host') != host or self.headers.get('Origin') != f'http://{host}':
                 self.send_error(403)
                 return
-            if self.path not in (page_path + 'workbench-actions', page_path + 'workbench-actions?lang=en',
+            feedback = self.path == page_path + 'feedback'
+            preferences = self.path == page_path + 'preferences'
+            if not feedback and not preferences and self.path not in (page_path + 'workbench-actions', page_path + 'workbench-actions?lang=en',
                                  page_path + 'workbench-actions?lang=zh-CN'):
                 self.send_error(404)
                 return
@@ -1148,6 +1152,18 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
                 self.connection.settimeout(5)
                 rows = json.loads(self.rfile.read(length))
                 with preview_lock:
+                    if preferences:
+                        body = json.dumps(plan_preferences.update(journal, rows)).encode('utf-8')
+                        self._send_security_headers('application/json', len(body))
+                        self.wfile.write(body)
+                        return
+                    if feedback:
+                        board = board_for_root(journal, probe=probe)
+                        ident = plan_feedback.save(journal, board, rows)
+                        body = json.dumps({'id': ident}).encode('utf-8')
+                        self._send_security_headers('application/json', len(body))
+                        self.wfile.write(body)
+                        return
                     count = _submit_workbench(journal, rows, probe=probe)
                     preview = None
                     if not is_system_root(root):
@@ -1196,6 +1212,9 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
             if self.path in (page_path + 'workbench', page_path + 'workbench?lang=en', page_path + 'workbench?lang=zh-CN'):
                 try:
                     board = board_for_root(journal, probe=probe)
+                    board['pendingFeedback'] = sum(item['status'] == 'pending'
+                                                   for item in plan_feedback.inbox(journal, board))
+                    board['rootPreferences'] = plan_preferences.load(journal)
                     locale = self.path.split('?lang=')[-1] if '?' in self.path else lang
                     body = render_html(root, board, lang=locale, live=True).encode('utf-8')
                 except (OSError, ValueError):

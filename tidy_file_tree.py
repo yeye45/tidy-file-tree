@@ -219,6 +219,8 @@ def cmd_decisions(args):
     argv = ["--root", args.root]
     if args.round_two:
         argv.append("--round-two")
+    if args.feedback:
+        argv += ["--feedback", args.feedback]
     if args.fresh:
         argv.append("--fresh")
     if args.need_ai:
@@ -486,6 +488,8 @@ def main(argv=None):
     s.add_argument("--probe")
     s.add_argument("--out")
     s.add_argument("--round-two", action="store_true", help=text("导出全局去向任务", "Export all placement tasks"))
+    s.add_argument("--feedback", nargs="?", const="list", metavar="ID|FILE",
+                   help=text("列出本地反馈，或按指定反馈局部规划", "List feedback or replan an ID or file"))
     s.add_argument("--fresh", action="store_true", help=text("不复用已存去向", "Ignore previous placements"))
     s.add_argument("--need-ai", action="store_true",
                    help=text("只输出需要 AI 判断的问题清单", "Output only questions that need AI review"))
