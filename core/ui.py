@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 from report_nav import with_navigation
 import re
+import stat
+import time
 import sys
 
 import decisions
@@ -193,6 +195,7 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
         with read_path_check():
             return bool(allowed_path(path, root, protection, allow_container=True))
 
+    count_file = decisions.shape_file_filter(protection, permitted)
     scans = decisions.DirectoryScans()
     zones = decisions.collect_zones(root, permit=permitted, min_files=0, count_limit=1,
                                     nested_rules=protection.nested_rules, scans=scans)
@@ -286,7 +289,7 @@ def build_board(root, probe_dir, snapshot, protection, *, decision_rules=None):
                 suggestion = dict(stored)
             else:
                 suggestion, shape, _, _ = decisions.recommend(node, group, zones, decision_rules,
-                                                              permitted, permitted, scans=scans)
+                                                              permitted, scans=scans, count_file=count_file)
                 if not suggestion.get('userDecision'):
                     suggestion['needsCheck'] = True
                 if has_answer:
@@ -526,7 +529,63 @@ def render_html(root, data, *, lang='zh-CN', live=False):
             + script_start.replace('__ROOT__', title) + catalog + script_end.replace('__ROOT__', title))
 
 
-def board_for_root(journal, *, probe=None, decisions_path=None):
+def measure_groups(board, protection, *, seconds=4.0, per_group=5000):
+    """Optional, bounded logical bytes. Never use estimates for approval or identity."""
+    from signals import _entries
+
+    deadline = time.monotonic() + seconds
+    root = board['root']
+    for node in board['nodes']:
+        for group in node['groups']:
+            if group.get('rename') or not group['units']:
+                continue
+            seen, folders = set(), []
+            total = visited = 0
+            partial = False
+            for unit in group['units']:
+                path = unit.get('source')
+                if not path:
+                    partial = True
+                    continue
+                if path in seen:
+                    continue
+                seen.add(path)
+                try:
+                    info = reviewed_identity(path)
+                    if stat.S_ISDIR(info['mode']):
+                        folders.append(path)
+                    elif stat.S_ISREG(info['mode']):
+                        total += info['size']
+                    else:
+                        partial = True
+                except (OSError, ValueError):
+                    partial = True
+            while folders:
+                if visited >= per_group or time.monotonic() >= deadline:
+                    partial = True
+                    break
+                try:
+                    directory = folders.pop()
+                    guard(directory, root, protection, allow_container=True)
+                    for entry, is_dir, reason in _entries(directory, root, protection):
+                        if visited >= per_group or time.monotonic() >= deadline:
+                            partial = True
+                            break
+                        visited += 1
+                        if reason:
+                            partial = True
+                        elif is_dir:
+                            folders.append(entry.path)
+                        else:
+                            total += entry.stat(follow_symlinks=False).st_size
+                except (OSError, ValueError):
+                    partial = True
+            group['sizeBytes'] = total if total or not partial else None
+            group['sizePartial'] = partial
+    board['sizeReport'] = True
+
+
+def board_for_root(journal, *, probe=None, decisions_path=None, sizes=None):
     root = journal.root
     assert_no_links(root)
     policy = rules.load_root_policy(root)
@@ -540,7 +599,10 @@ def board_for_root(journal, *, probe=None, decisions_path=None):
         decisions.apply_policy_mapping(mapping, decision_rules=decision_rules)
     snapshot_path = Path(decisions_path) if decisions_path else journal.state_dir / 'decisions.json'
     snapshot = read_json(snapshot_path) if decisions_path or os.path.lexists(snapshot_path) else None
-    return build_board(root, probe_dir, snapshot, protection, decision_rules=decision_rules)
+    board = build_board(root, probe_dir, snapshot, protection, decision_rules=decision_rules)
+    if sizes or (sizes is None and protection.allow_cache_cleanup):
+        measure_groups(board, protection)
+    return board
 
 
 def main():
@@ -549,6 +611,7 @@ def main():
     ap.add_argument('--probe')
     ap.add_argument('--decisions', help='S4 decisions.json；默认读取根目录的 _organize/decisions.json')
     ap.add_argument('--out')
+    ap.add_argument('--size', action='store_true')
     ap.add_argument('--open', action='store_true')
     ap.add_argument('--no-open', action='store_true', help='仅生成 HTML，不自动打开浏览器')
     ap.add_argument('--lang', choices=('zh-CN', 'en'), default='zh-CN')
@@ -558,7 +621,7 @@ def main():
     try:
         journal = Journal(args.root, allow_system_drive=args.allow_system_drive)
         root = journal.root
-        board = board_for_root(journal, probe=args.probe, decisions_path=args.decisions)
+        board = board_for_root(journal, probe=args.probe, decisions_path=args.decisions, sizes=args.size or None)
         out = Path(args.out) if args.out else journal.state_dir/'ui.html'
         signatures = [f'<title data-i18n="TidyFileTree · {title}">'.encode('utf-8')
                       for title in ('整理方案', '连线工作台')]

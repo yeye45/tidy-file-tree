@@ -16,7 +16,7 @@ import apply_state
 import decisions
 import plan_feedback
 import plan_preferences
-from coverage import SKIP_NAMES, grouping_coverage, unit_count, valid_action, unlisted_children, scope_index
+from coverage import current_stage_path, SKIP_NAMES, grouping_coverage, unit_count, valid_action, unlisted_children, scope_index
 from executor import (ACTION_FIELDS, PLAN_REVIEW_FORMAT, TRACKED_PLANS, WORKBENCH_PLAN, Journal, ReferenceIndex, apply,
                       actions_digest, active_events, artifact_has_signature,
                       check_artifact_path, completed, cross_scopes, digest, directory_identity, guard, meta,
@@ -25,7 +25,7 @@ import rules
 from safety import (SafetyError, USER_SHELL_FOLDERS, assert_no_links, block_kind,
                     encode_tsv, env_dependency_reason, is_reparse, is_system_attr, is_system_root,
                     is_user_profile_root, key, nested_policy_verdict, nested_verdict, normal, organize_dir,
-                    read_tsv, toolchain_marker_reason, within)
+                    read_path_check, read_tsv, toolchain_marker_reason, within)
 
 TEMPLATE = Path(__file__).with_name('progress_ui.html')
 QUARANTINE_NAMES = {'_待删除', '_pending_delete'}
@@ -304,67 +304,77 @@ def collect_snapshot(root, probe_override=None):
             'protected': None, 'derived': False, 'enter_child': False,
         }
 
+    def _discover_entry(entry):
+        nonlocal protected_skipped, scan_error
+        lname = entry.name.casefold()
+        if lname in SKIP_NAMES or block_kind(entry.path, hidden_markers):
+            return
+        if is_reparse(entry.path):
+            protected_skipped += 1
+            return
+        if not entry.is_dir(follow_symlinks=False):
+            if entry.is_file(follow_symlinks=False):
+                _register_dir(entry.path)
+            return
+        # On system drive root (e.g. C:\), traverse through C:\Users into the active
+        # user's KnownFolders (Desktop/Documents/Downloads/Pictures/Music/Videos)
+        # instead of hiding Users behind a nested SECRET marker or stopping at depth 1.
+        if is_sys and is_system_root(entry.path):
+            try:
+                home = Path(normal(Path.home()))
+            except (OSError, ValueError):
+                home = None
+            if (home and not block_kind(home, hidden_markers)
+                    and home.is_dir() and within(home, entry.path, inclusive=False)):
+                try:
+                    with os.scandir(home) as hit:
+                        for sub in hit:
+                            if (sub.name.casefold() in USER_SHELL_FOLDERS
+                                    and sub.is_dir(follow_symlinks=False)):
+                                _register_dir(sub.path)
+                    if allow_cache_cleanup:
+                        for rel_cache in (
+                            Path('AppData') / 'Local' / 'Temp',
+                            Path('AppData') / 'Local' / 'CrashDumps',
+                            Path('.cache'),
+                            Path('.gradle') / 'caches',
+                        ):
+                            cdir = home / rel_cache
+                            if cdir.is_dir() and not is_reparse(cdir):
+                                _register_dir(str(cdir))
+                except OSError:
+                    scan_error = True
+            return
+        if is_sys and is_user_profile_root(entry.path):
+            try:
+                home = Path(normal(Path.home()))
+            except (OSError, ValueError):
+                home = None
+            if home and key(entry.path) == key(home):
+                try:
+                    with os.scandir(entry.path) as hit:
+                        for sub in hit:
+                            if (sub.name.casefold() in USER_SHELL_FOLDERS
+                                    and sub.is_dir(follow_symlinks=False)):
+                                _register_dir(sub.path)
+                except OSError:
+                    scan_error = True
+            return
+        _register_dir(entry.path)
+
     try:
         with os.scandir(root_path) as it:
             for idx, entry in enumerate(it):
                 if idx >= NODE_SCAN_LIMIT:
                     node_scan_truncated = True
                     break
-                lname = entry.name.casefold()
-                if lname in SKIP_NAMES or block_kind(entry.path, hidden_markers):
-                    continue
-                if is_reparse(entry.path):
+                try:
+                    _discover_entry(entry)
+                except SafetyError:
+                    # A path we cannot canonicalize may be secret. Omit its name.
                     protected_skipped += 1
-                    continue
-                if not entry.is_dir(follow_symlinks=False):
-                    if entry.is_file(follow_symlinks=False):
-                        _register_dir(entry.path)
-                    continue
-                # On system drive root (e.g. C:\), traverse through C:\Users into the active
-                # user's KnownFolders (Desktop/Documents/Downloads/Pictures/Music/Videos)
-                # instead of hiding Users behind a nested SECRET marker or stopping at depth 1.
-                if is_sys and is_system_root(entry.path):
-                    try:
-                        home = Path(normal(Path.home()))
-                    except (OSError, ValueError):
-                        home = None
-                    if (home and not block_kind(home, hidden_markers)
-                            and home.is_dir() and within(home, entry.path, inclusive=False)):
-                        try:
-                            with os.scandir(home) as hit:
-                                for sub in hit:
-                                    if (sub.name.casefold() in USER_SHELL_FOLDERS
-                                            and sub.is_dir(follow_symlinks=False)):
-                                        _register_dir(sub.path)
-                            if allow_cache_cleanup:
-                                for rel_cache in (
-                                    Path('AppData') / 'Local' / 'Temp',
-                                    Path('AppData') / 'Local' / 'CrashDumps',
-                                    Path('.cache'),
-                                    Path('.gradle') / 'caches',
-                                ):
-                                    cdir = home / rel_cache
-                                    if cdir.is_dir() and not is_reparse(cdir):
-                                        _register_dir(str(cdir))
-                        except OSError:
-                            scan_error = True
-                    continue
-                if is_sys and is_user_profile_root(entry.path):
-                    try:
-                        home = Path(normal(Path.home()))
-                    except (OSError, ValueError):
-                        home = None
-                    if home and key(entry.path) == key(home):
-                        try:
-                            with os.scandir(entry.path) as hit:
-                                for sub in hit:
-                                    if (sub.name.casefold() in USER_SHELL_FOLDERS
-                                            and sub.is_dir(follow_symlinks=False)):
-                                        _register_dir(sub.path)
-                        except OSError:
-                            scan_error = True
-                    continue
-                _register_dir(entry.path)
+                except OSError:
+                    scan_error = True
     except OSError:
         scan_error = True
 
@@ -400,6 +410,9 @@ def collect_snapshot(root, probe_override=None):
                 if (block_kind(norm, hidden_markers)
                         or not nested_policy_verdict(norm, protection.nested_rules, allow_container=True)[0]):
                     continue
+                if not block_kind(norm, markers) and not current_stage_path(norm, root_path, protection):
+                    protected_skipped += 1
+                    continue
                 k = key(norm)
                 mtime = _iso_mtime(file)
                 if k not in expected:
@@ -428,6 +441,8 @@ def collect_snapshot(root, probe_override=None):
                             try:
                                 cnorm = normal(cval if os.path.isabs(cval) else os.path.join(norm, cval))
                                 if within(cnorm, root_path, inclusive=False) and not block_kind(cnorm, hidden_markers, descendants=True):
+                                    if not current_stage_path(cnorm, root_path, protection):
+                                        continue
                                     ck = key(cnorm)
                                     sub_containers.add(ck)
                                     expected.setdefault(ck, {
@@ -466,6 +481,8 @@ def collect_snapshot(root, probe_override=None):
                                 try:
                                     cnorm = normal(cval if os.path.isabs(cval) else os.path.join(norm, cval))
                                     if within(cnorm, root_path, inclusive=False) and not block_kind(cnorm, hidden_markers, descendants=True):
+                                        if not current_stage_path(cnorm, root_path, protection):
+                                            continue
                                         ck = key(cnorm)
                                         item = expected.setdefault(ck, {
                                             'path': cnorm, 'name': _rel_label(cnorm, root_path),
@@ -652,6 +669,7 @@ def collect_snapshot(root, probe_override=None):
         except (OSError, ValueError):
             invalid_artifacts.append('decisions.policy')
 
+    @read_path_check()
     def permitted(path):
         try:
             guard(path, root_path, protection, allow_container=True)
@@ -1158,7 +1176,7 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
                         self.wfile.write(body)
                         return
                     if feedback:
-                        board = board_for_root(journal, probe=probe)
+                        board = board_for_root(journal, probe=probe, sizes=False)
                         ident = plan_feedback.save(journal, board, rows)
                         body = json.dumps({'id': ident}).encode('utf-8')
                         self._send_security_headers('application/json', len(body))

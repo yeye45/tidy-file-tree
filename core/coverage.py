@@ -11,7 +11,7 @@ from executor import Journal, guard
 from unit_index import UnitIndex, entries, paths
 from safety import (SafetyError, assert_no_links, block_kind, is_reparse, nested_policy_verdict,
                     is_system_attr, is_system_root, key, nested_verdict,
-                    normal, organize_dir, within)
+                    normal, organize_dir, read_path_check, within)
 
 SKIP_NAMES = {
     '$recycle.bin', 'system volume information', '_organize',
@@ -182,6 +182,16 @@ def unlisted_children(root, node, inventory, protection):
                 yield child.path
 
 
+@read_path_check()
+def current_stage_path(path, root, protection):
+    """Older records do not grant access to a newly protected or linked path."""
+    try:
+        guard(path, root, protection, allow_container=True)
+    except SafetyError:
+        return False
+    return True
+
+
 def check(root, probe):
     root, probe = normal(root), Path(probe)
     assert_no_links(root)
@@ -199,7 +209,9 @@ def check(root, probe):
     sub_containers = set()
     duplicate_nodes = set()
 
-    def add(path, base=root, is_derived=False):
+    retired = set()
+
+    def add(path, base=root, is_derived=False, *, from_stage=False):
         nonlocal departures
         value = normal(path if os.path.isabs(path) else os.path.join(base,path))
         if not within(value,root,inclusive=False):
@@ -213,6 +225,9 @@ def check(root, probe):
                     return None
             raise SafetyError('阶段产物引用了根目录之外或根目录自身')
         if block_kind(value,markers) or not nested_policy_verdict(value, protection.nested_rules, allow_container=True)[0]:
+            return None
+        if from_stage and not current_stage_path(value, root, protection):
+            retired.add(key(value))
             return None
         assert_no_links(value)
         expected[key(value)] = value
@@ -242,7 +257,7 @@ def check(root, probe):
                     obj = json.load(f)
                 if not isinstance(obj,dict) or not isinstance(obj.get('path'),str):
                     raise SafetyError('JSON 需要对象及 path 字段')
-                node = add(obj['path'])
+                node = add(obj['path'], from_stage=True)
                 if node is None:
                     continue
                 if file.name.startswith('units_'):
@@ -271,7 +286,7 @@ def check(root, probe):
                     value = child.get('path') if isinstance(child,dict) else child
                     if not isinstance(value,str) or not value:
                         raise SafetyError('子节点缺少有效 path')
-                    child_key = add(value,expected[node],is_derived=True)
+                    child_key = add(value, expected[node], is_derived=True, from_stage=True)
                     if child_key is not None and destination is units:
                         sub_containers.add(child_key)
                     if child_key is not None and destination is probes and obj.get('action') == 'enter':
@@ -348,6 +363,8 @@ def check(root, probe):
                 row['status'] = 'ERROR'
                 missing.append(str(exc) if isinstance(exc, SafetyError) else '无法核对 S2/S3 单元路径')
         rows.append(row)
+    if retired:
+        stale.append({'node': '<旧阶段记录>', 'reason': f'{len(retired)} 个路径当前受保护或为链接，未纳入本轮'})
     return rows+errors+[{'status':'stale', **x} for x in stale]
 
 

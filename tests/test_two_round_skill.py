@@ -15,6 +15,8 @@ import coverage
 import decisions
 import executor
 import progress
+import safety
+import scan_tree
 import plan_feedback
 import plan_preferences
 import ui
@@ -73,6 +75,122 @@ class TwoRoundSkill(unittest.TestCase):
         return {**{field: question[field] for field in (*decisions.ANSWER_ID_FIELDS, 'unitIds')},
                 'mode': mode, 'hypothesis': 'example', 'verification': dict(method='inspect', findings='ok'),
                 'confirmation': dict(holds=True, confidence='high'), **extra}
+
+    def test_retired_child_does_not_discard_parent_or_hide_unlisted_sibling(self):
+        parent = self.node('Container', 'enter', enter_children=['sdk', 'node_modules'])
+        link = parent / 'sdk'
+        link.mkdir()
+        (parent / 'node_modules').mkdir()
+        (parent / 'loose').mkdir()
+        self.put('probe', link, action='whole')
+        original = safety.is_reparse
+        def reparse(path):
+            return Path(path) == link or original(path)
+        with patch.object(safety, 'is_reparse', reparse):
+            rows = self.rows()
+            self.assertFalse(any(row['status'] == 'ERROR' for row in rows))
+            self.assertEqual({Path(row['node']).name: row['status'] for row in rows
+                              if row['status'] != 'stale'}, {'Container': 'ok', 'loose': 'MISSING'})
+            self.assertTrue(any(row['status'] == 'stale' for row in rows))
+            snap = self.snapshot()
+            self.assertFalse(any(Path(row['name']).name in ('sdk', 'node_modules') for row in snap['nodes']))
+            self.assertTrue((self.probe / 'probe_sdk.json').exists())
+
+    def test_locked_child_cannot_hide_siblings_or_leak_its_name(self):
+        visible = self.node('Visible')
+        locked = self.root / 'hidden-lock.tmp'
+        locked.touch()
+        marker = self.root / 'hidden-secret-name'
+        marker.mkdir()
+        (self.state / 'markers.tsv').write_bytes(safety.encode_tsv(
+            [dict(path=str(marker), kind='SECRET', by='test', note='', ts='')], safety.MARKER_FIELDS))
+        def normalize(value):
+            if Path(value) == locked:
+                raise failure('locked')
+            return original(value)
+        original = safety._normalize
+        for failure in (safety.SafetyError, PermissionError):
+            with self.subTest(failure=failure), patch.object(safety, '_normalize', normalize):
+                events = list(scan_tree.observations(*scan_tree.scan_protection(self.root), 1))
+                self.assertTrue(any(e.get('name') == visible.name for e in events))
+                self.assertTrue(any(e.get('id') == 0 and e.get('excluded') == 2 for e in events))
+                snapshot = self.snapshot()
+                self.assertIn(visible.name, [row['name'] for row in snapshot['nodes']])
+                for name in (locked.name, marker.name):
+                    self.assertNotIn(name, json.dumps([events, snapshot]))
+
+    def test_preselected_candidates_must_still_pass_witness_guard(self):
+        path = self.root / 'hidden.txt'
+        path.touch()
+        with patch.object(decisions, 'observe_path') as observe:
+            self.assertEqual(decisions.observe_sample_files(None, self.root, permit=lambda p: False,
+                                                           candidates=[(path.name, str(path))]), [])
+            observe.assert_not_called()
+
+    def test_whole_project_samples_match_board_permissions(self):
+        node = self.node('Project')
+        for path in ['.git/objects/hidden.dat', 'node_modules/pkg/hidden.js', 'src/games/hidden.txt']:
+            file = node / path
+            file.parent.mkdir(parents=True)
+            file.touch()
+        if os.name == 'nt':
+            (node / 'desktop.ini').touch()
+        allowed = node / 'public.md'
+        allowed.write_text('visible', encoding='utf-8')
+        q, = json.loads(self.cli('--round-two'))['questions']
+        self.save(self.answers, [self.reply(q)])
+        self.cli('--answers', self.answers)
+        group = json.loads((self.state / 'decisions.json').read_text(encoding='utf-8'))['nodes'][0]['groups'][0]
+        self.assertEqual({Path(x[0]).name for x in group['observationWitnesses']}, {'Project', 'public.md'})
+        self.assertEqual(self.board()['matchedAnswers'], 1)
+        self.assertEqual(self.snapshot()['rounds']['verified'], 1)
+        allowed.write_text('changed size', encoding='utf-8')
+        self.assertEqual(self.snapshot()['rounds']['stale'], 1)
+        self.assertEqual(self.board()['matchedAnswers'], 0)
+
+    def test_size_report_counts_visible_files_only_and_preserves_identity(self):
+        folder = self.node('Project')
+        (folder / 'nested').mkdir()
+        (folder / 'nested' / 'notes.txt').write_bytes(b'abc')
+        (folder / 'node_modules').mkdir()
+        (folder / 'node_modules' / 'ignored.txt').write_bytes(b'abc' * 100)
+        board = self.board()
+        self.assertNotIn('sizeReport', board)
+        measured = ui.board_for_root(executor.Journal(self.root), sizes=True)
+        self.assertEqual(measured['planId'], board['planId'])
+        group = measured['nodes'][0]['groups'][0]
+        self.assertEqual(group['sizeBytes'], 3)
+        self.assertTrue(group['sizePartial'])
+        ui.measure_groups(measured, executor.Journal(self.root).protection(), seconds=0)
+        self.assertIsNone(group['sizeBytes'])
+        self.assertTrue(group['sizePartial'])
+
+    def test_space_advice_never_becomes_an_action(self):
+        self.node('Project')
+        q, = json.loads(self.cli('--round-two'))['questions']
+        advice = dict(kind='project', note='确认可以重建后再用项目工具清理')
+        self.save(self.answers, [self.reply(q, spaceAdvice={**advice, 'command': 'ignored', 'target': 'ignored'})])
+        self.cli('--answers', self.answers)
+        group = self.board()['nodes'][0]['groups'][0]
+        self.assertEqual(group['ai']['spaceAdvice'], advice)
+        self.assertEqual(group['suggest']['target'], '@keep')
+        self.assertEqual(self.snapshot()['nextStep']['id'], 'no_changes')
+
+    def test_round_two_out_utf8_and_resume(self):
+        self.node('中文项目')
+        out = self.base / 'packet.json'
+        self.cli('--round-two', '--out', out)
+        packet = json.loads(out.read_bytes().decode('utf-8'))
+        self.assertIn('中文项目', out.read_bytes().decode('utf-8'))
+        self.assertFalse((self.state / 'decisions.json').exists())
+        self.save(self.answers, [self.reply(packet['questions'][0])])
+        self.cli('--answers', self.answers)
+        self.cli('--round-two', '--out', out)
+        self.assertEqual(json.loads(out.read_bytes())['questions'][0]['status'], 'confirmed')
+        for existing in (self.answers, self.state / 'decisions.json'):
+            before = existing.read_bytes()
+            self.cli('--round-two', '--out', existing, expected=2)
+            self.assertEqual(existing.read_bytes(), before)
 
     def test_new_flow_needs_no_group_files_or_model_calls(self):
         inbox = self.node('Inbox', 'split', actual={'what': 'project drafts'})

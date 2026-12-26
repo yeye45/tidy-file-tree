@@ -488,11 +488,36 @@ SAMPLE_ENTRY_LIMIT = 10000
 SAMPLE_TIME_LIMIT = 0.75
 
 
-def sample_walk(path, permit=None, *, state=None, scans=None):
+def shape_file_filter(protection, permit):
+    """Cheap extension counts inside guarded folders. Never approves a witness."""
+    from safety import env_referenced_paths, is_system_protected_file, nested_verdict
+
+    referenced = {os.path.basename(k).casefold() for _, _, k in env_referenced_paths()}
+
+    @lru_cache(maxsize=1024)
+    def has_marks(folder):
+        return bool(block_kind(folder, protection.markers, descendants=True))
+
+    def include(path):
+        try:
+            folder, name = os.path.split(path)
+            if (name.casefold() in referenced or has_marks(folder)
+                    or os.name == "nt" and ("~" in name or name.rstrip(" .") != name)):
+                return permit(path)
+            return (name.casefold() not in protection.extra_names and not is_system_protected_file(path)
+                    and nested_verdict(path, allow_cache_cleanup=protection.allow_cache_cleanup,
+                                       nested_rules=protection.nested_rules, allow_container=True)[0])
+        except (OSError, ValueError):
+            return False
+    return include
+
+
+def sample_walk(path, permit=None, *, state=None, scans=None, count_file=None):
     """Yield a bounded, permission-pruned walk; report when traversal was cut short."""
     state = state if state is not None else {}
     state["truncated"] = False
     deadline = time.monotonic() + SAMPLE_TIME_LIMIT
+    count_file = count_file or permit
     pending = [path]
     visited_dirs = visited_entries = 0
     while pending:
@@ -515,7 +540,7 @@ def sample_walk(path, permit=None, *, state=None, scans=None):
                         if ((permit is None or permit(candidate)) and not is_reparse(candidate)):
                             dirs.append(entry.name)
                     elif entry.is_file(follow_symlinks=False):
-                        if permit is None or permit(candidate):
+                        if count_file is None or count_file(candidate):
                             files.append(entry.name)
         except OSError:
             raise
@@ -528,7 +553,7 @@ def sample_walk(path, permit=None, *, state=None, scans=None):
         pending.extend(os.path.join(folder, name) for name in reversed(dirs))
 
 
-def content_shape(path, max_files=2000, *, permit=None, candidates=None, scans=None):
+def content_shape(path, max_files=2000, *, permit=None, candidates=None, scans=None, count_file=None):
     """看一个目录里装的是什么形态的文件。
 
     只统计扩展名分布，不读内容。成本低，但足以区分
@@ -538,7 +563,7 @@ def content_shape(path, max_files=2000, *, permit=None, candidates=None, scans=N
     total = 0
     walk_state = {}
     try:
-        for folder, names in sample_walk(path, permit, state=walk_state, scans=scans):
+        for folder, names in sample_walk(path, permit, state=walk_state, scans=scans, count_file=count_file):
             if candidates is not None:
                 candidates.extend((name, os.path.join(folder, name)) for name in names)
             for f in nsmallest(max_files - total, names):
@@ -934,7 +959,10 @@ def observe_sample_files(directory, root, *, permit=None, limit=AI_SAMPLE_LIMIT,
     selected = _representative_sample_indices([name for name, _ in candidates], limit)
     samples = []
     for index in selected:
-        evidence = observe_path(candidates[index][1], root)
+        path = candidates[index][1]
+        if permit is not None and not permit(path):
+            continue
+        evidence = observe_path(path, root)
         if evidence and stat.S_ISREG(evidence[1]):
             samples.append(evidence)
     return samples
@@ -1206,7 +1234,7 @@ def decision_context(zones, rule_state, setup, protection):
     return DecisionContext(zones, rule_state, setup, protection).full
 
 
-def recommend(node, group, zones, rule_state, permit, sample_permit, *, scans=None):
+def recommend(node, group, zones, rule_state, permit, *, scans=None, count_file=None):
     """Use one order-independent sample for routing in S4 and in the workbench."""
     members = sorted({os.path.join(node["path"], m) for m in group_paths(group)})
     review = placement_review(group["name"], keep_together=group.get("keep_together"),
@@ -1227,7 +1255,8 @@ def recommend(node, group, zones, rule_state, permit, sample_permit, *, scans=No
         if os.path.isdir(member):
             first_dir = first_dir or member
             files = []
-            shape = content_shape(member, max_files=budget, permit=sample_permit, candidates=files, scans=scans)
+            shape = content_shape(member, max_files=budget, permit=permit, candidates=files, scans=scans,
+                                  count_file=count_file)
             if not shape:
                 limited = True
                 continue
@@ -1682,6 +1711,12 @@ def apply_answers(nodes, answers_path, zones=None, *, legacy_review=False, root=
             choice = a.get("placement", {})
             if isinstance(choice, dict) and choice.get("action", a.get("mode")) in ("uncertain", "defer"):
                 sg["aiJudgement"]["deferred"] = True
+            # Keep follow-ups as display data. No command, target or action is imported.
+            advice = a.get("spaceAdvice")
+            if (isinstance(advice, dict) and not problem and placement and placement["mode"] == "keep"
+                    and advice.get("kind") in ("cache", "project", "app", "volume")
+                    and isinstance(advice.get("note"), str) and 1 <= len(advice["note"].strip()) <= 240):
+                sg["aiJudgement"]["spaceAdvice"] = {"kind": advice["kind"], "note": advice["note"].strip()}
             note = a.get("planNote")
             if isinstance(note, str) and 1 <= len(note.strip()) <= 240:
                 sg["aiJudgement"]["planNote"] = note.strip()
@@ -1937,21 +1972,6 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False,
             return False
         return True
 
-    def unmarked(path, *, descendants=False):
-        try:
-            return not block_kind(path, protection.markers, descendants=descendants)
-        except (OSError, ValueError):
-            return False
-
-    @lru_cache(maxsize=8192)
-    def folder_has_marks(path):
-        return not unmarked(path, descendants=True)
-
-    def sample_permitted(path):
-        # Avoid canonicalizing each file path in folders unrelated to any mark.
-        return ((not folder_has_marks(os.path.dirname(path)) or unmarked(path))
-                and nested_policy_verdict(path, protection.nested_rules, allow_container=True)[0])
-
     @lru_cache(maxsize=8192)
     def summary_permit(path):
         try:
@@ -1961,11 +1981,12 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False,
                     return False
                 allow_root = key(candidate) == key(root)
                 guard(candidate, root, protection, allow_root=allow_root, allow_container=True)
-                return (unmarked(candidate)
+                return (not block_kind(candidate, protection.markers)
                         and nested_policy_verdict(candidate, protection.nested_rules, allow_container=True)[0])
         except (OSError, ValueError):
             return False
 
+    count_file = shape_file_filter(protection, permitted)
     stages = StageRecords()
     probes, units, groups = load_probes(probe_dir, permit=permitted, markers=protection.markers, stages=stages)
     index = UnitIndex(root, probes, units, groups, protection)
@@ -2000,7 +2021,7 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False,
                         confirmed_members.append(resolved)
 
             suggestion, shape, group_path, candidates = recommend(
-                n, g, zones, decision_rules, permitted, sample_permitted, scans=scans)
+                n, g, zones, decision_rules, permitted, scans=scans, count_file=count_file)
             g["shape"] = shape
             g["suggest"] = suggestion
             suggestion["tier"] = verification_tier(g["name"], suggestion, shape)
@@ -2054,12 +2075,12 @@ def evaluate_root(root, probe=None, *, allow_system_drive=False, quiet=False,
 
             if group_summary is not None:
                 samples = observe_sample_files(
-                    None, root, permit=summary_permit,
+                    None, root, permit=permitted,
                     candidates=summary_candidates,
                 )
             else:
                 samples = observe_sample_files(
-                    sample_dir, root, permit=sample_permitted,
+                    sample_dir, root, permit=permitted,
                     candidates=candidates if group_path else None, scans=scans,
                 )
             files = samples + [item for item in observed_members if stat.S_ISREG(item[1])]
@@ -2243,7 +2264,7 @@ def main():
             if args.fresh or args.need_ai or args.out or (args.answers and (args.round_two or args.feedback == 'list')):
                 ap.error('--feedback 使用当前方案，不能混用全量刷新或其他输出')
             journal = Journal(args.root, allow_system_drive=args.allow_system_drive)
-            board = board_for_root(journal, probe=args.probe)
+            board = board_for_root(journal, probe=args.probe, sizes=False)
             if args.feedback == 'list':
                 print(json.dumps(plan_feedback.inbox(journal, board), ensure_ascii=False, indent=2))
                 return 0
@@ -2252,7 +2273,7 @@ def main():
         data = evaluate_root(
             args.root, args.probe,
             allow_system_drive=args.allow_system_drive,
-            existing_decisions=None if args.fresh else args.out,
+            existing_decisions=None if args.fresh or args.round_two else args.out,
             reuse_existing=not args.fresh,
             answers_path=args.answers,
             replan_scope=scope if args.answers else None,
@@ -2324,7 +2345,22 @@ def main():
                                    for n in nodes for g in n["groups"] if g["suggest"].get("userDecision")]
         if scope is not None:
             plan_feedback.narrow(packet, request, scope)
-        print(json.dumps(packet, ensure_ascii=False, indent=2))
+        payload = json.dumps(packet, ensure_ascii=False, indent=2)
+        if args.out:
+            def owns_packet(path):
+                try:
+                    old = json.loads(path.read_bytes().decode("utf-8"))
+                except ValueError:
+                    return False
+                return (isinstance(old, dict) and old.get("root") == packet["root"]
+                        and old.keys() == packet.keys() and isinstance(old.get("questions"), list))
+            try:
+                write_artifact(args.out, payload.encode("utf-8"), owns_existing=owns_packet)
+            except (OSError, ValueError) as exc:
+                ap.error(str(exc))
+            print(f"已导出第二轮任务: {args.out}", file=sys.stderr)
+        else:
+            print(payload)
         return int(bool(packet["conflicts"]))
 
     # --need-ai：旧版疑难项筛选

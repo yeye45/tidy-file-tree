@@ -774,7 +774,7 @@ function renderGroup(g, listLen) {
   }
   return `<article class="${cardClasses.join(' ')}" data-card="${esc(g.id)}">
     <div class="card-top">
-      <div class="card-title-wrap"><h3>${esc(g.name)}</h3><span class="meta">${esc(origin)} · ${t('{count} 项',{count:g.count})}</span></div>
+      <div class="card-title-wrap"><h3>${esc(g.name)}</h3><span class="meta">${esc(origin)} · ${t('{count} 项',{count:g.count})}${'sizeBytes' in g ? ' · '+esc(groupSize(g)) : ''}</span></div>
       ${statusBadge}
     </div>
     <div class="guidance">${guidanceLine(g)}</div>

@@ -229,7 +229,7 @@ class BrowserRegression(unittest.TestCase):
                 if name == 'Archive':
                     stage('probe', folder, action='enter', enter_children=[])
                 elif name == 'Other':
-                    (folder / 'other.txt').touch()
+                    (folder / 'other.txt').write_bytes(b'x' * 4096)
                     stage('probe', folder, action='whole')
                 else:
                     (folder / 'notes.pdf').touch()
@@ -259,7 +259,7 @@ class BrowserRegression(unittest.TestCase):
             run('decisions', root, '--answers', answer_file, '--fresh')
             board = base / 'board.html'
             run('decisions', root, '--answers', answer_file, '--fresh')
-            run('ui', root, '--out', board, '--lang', 'en', '--no-open')
+            run('ui', root, '--out', board, '--lang', 'en', '--no-open', '--size')
             with sync_playwright() as playwright:
                 chrome = Path(r'C:\Program Files\Google\Chrome\Application\chrome.exe')
                 edge = Path(r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe')
@@ -271,6 +271,11 @@ class BrowserRegression(unittest.TestCase):
                 page.goto(board.as_uri())
                 self.assertEqual(page.evaluate('document.documentElement.scrollWidth'), 390)
                 expect(page.locator('#planContent')).to_contain_text('Store lessons together')
+                page.locator('#planSizes').click()
+                expect(page.locator('#pageRows .locate').first).to_contain_text('4 KiB · Other')
+                page.locator('#rowFilter').fill('Both')
+                expect(page.locator('#pageRows .locate')).to_have_count(1)
+                page.locator('#overview .dialog-head button').click()
                 page.locator('#planChanges').click()
                 expect(page.locator('#overviewBody')).to_contain_text('Destination or status changed 0')
                 page.keyboard.press('Escape')
@@ -540,6 +545,7 @@ class BrowserRegression(unittest.TestCase):
             for index in range(260):
                 (root / f"sub_{index:03}").mkdir()
             (root / "sub_000" / "Inner").mkdir()
+            (root / "sub_150" / "file.bin").write_bytes(b"x" * 2048)
             secret = root / "SECRET_UI_TEST"
             secret.mkdir()
             state = root / "_organize"
@@ -570,6 +576,12 @@ class BrowserRegression(unittest.TestCase):
                         load_more = page.locator('[data-load-more="0"]')
                         expect(load_more).to_have_text("Load next batch of subfolders (+21)")
                         self.assertNotIn("SECRET_UI_TEST", page.content())
+
+                        expect(page.locator('[data-id="0"] [data-size]')).to_contain_text('2 KiB')
+                        page.locator('#size-order').click()
+                        expect(page.locator('#tree .node-title').nth(1)).to_have_text('sub_150')
+                        page.locator('#size-order').click()
+                        expect(page.locator('#tree .node-title').nth(1)).to_have_text('sub_000')
 
                         # Transient failure shows error + retry in both English and Chinese.
                         def fail_expand(route):

@@ -56,13 +56,15 @@ def _load(name, files):
 
 
 def cmd_scan(args):
+    from safety import SafetyError
+    if os.name == 'nt' and any('"' in path for path in args.paths):
+        raise SafetyError('扫描路径中出现了引号。PowerShell 中请将盘根写为 C:/，其他路径去掉末尾反斜杠。')
     if args.tree:
-        from safety import SafetyError
         if args.json or len(args.paths) > 1:
             raise SafetyError('--tree 每次只查看一个目录，不能与 --json 同用')
         scanner = _load('scan_tree', 'scan_tree.py')
         return scanner.main(args.paths[0] if args.paths else os.getcwd(), args.depth,
-                            args.lang, open_browser=not args.no_open)
+                            args.lang, open_browser=not args.no_open, by_size=args.size)
     sig = _load("signals", "signals.py")
     targets = args.paths or [os.getcwd()]
     results = [sig.analyze(p, totals=args.size) for p in targets]
@@ -194,6 +196,8 @@ def cmd_markers(args):
 def cmd_ui(args):
     ui = _load("ui", "ui.py")
     argv = ["--root", args.root, "--lang", args.lang]
+    if args.size:
+        argv.append("--size")
     if args.probe:
         argv += ["--probe", args.probe]
     if args.decisions:
@@ -374,7 +378,7 @@ def main(argv=None):
     s = command("scan", "观察目录的信号（只读）", "Inspect directory structure (read-only)")
     s.add_argument("paths", nargs="*")
     s.add_argument("--json", action="store_true")
-    s.add_argument("--size", action="store_true", help=text("递归统计文件总大小和数量", "Recursively total file size and count"))
+    s.add_argument("--size", action="store_true", help=text("递归统计文件大小和数量，树模式按已扫描体积排序", "Total files and bytes, or sort the tree by scanned size"))
     s.add_argument("--tree", action="store_true", help=text("在浏览器查看实时目录判断树", "Open a live directory assessment tree"))
     s.add_argument("--depth", type=int, default=3, help=text("目录树最大深度，默认 3", "Maximum tree depth; defaults to 3"))
     s.add_argument("--no-open", action="store_true", help=text("树模式只输出本地地址", "Print the local tree URL without opening a browser"))
@@ -486,7 +490,7 @@ def main(argv=None):
                 "Suggest destinations, export AI questions, and import AI answers")
     s.add_argument("root")
     s.add_argument("--probe")
-    s.add_argument("--out")
+    s.add_argument("--out", help=text("输出方案，搭配 --round-two 时另存 UTF-8 任务包", "Save decisions or the UTF-8 task packet with --round-two"))
     s.add_argument("--round-two", action="store_true", help=text("导出全局去向任务", "Export all placement tasks"))
     s.add_argument("--feedback", nargs="?", const="list", metavar="ID|FILE",
                    help=text("列出本地反馈，或按指定反馈局部规划", "List feedback or replan an ID or file"))
@@ -524,6 +528,7 @@ def main(argv=None):
     s.add_argument("--no-open", action="store_true", help=text("仅生成 HTML，不自动打开浏览器", "Generate HTML without opening a browser"))
     s.add_argument("--lang", choices=languages, default=argparse.SUPPRESS, help=language_help)
     s.add_argument("--allow-system-drive", action="store_true", help=sys_drive_help)
+    s.add_argument("--size", action="store_true", help=text("限时统计可见来源的体积", "Measure visible source sizes within a time limit"))
     s.set_defaults(func=cmd_ui)
 
     args = p.parse_args(argv)

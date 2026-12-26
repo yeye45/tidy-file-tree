@@ -170,6 +170,7 @@ header.topbar h1{font-size:18px;letter-spacing:-.01em}
       <span class="zoom-label" id="match-pos">0/0</span>
       <button type="button" id="match-next" aria-label="Next match">›</button>
     </span>
+    <button type="button" id="size-order"></button>
     <button type="button" id="expand-all"></button>
     <div class="zoom-group">
       <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
@@ -217,7 +218,8 @@ const labels = {
   scan:['正在扫描','Scanning'], done:['扫描完成','Scan complete'], incomplete:['扫描完成（已达上限）','Scan complete (scope limit reached)'],
   connection:['扫描连接中断','Scan connection interrupted'], stopped:['无法读取整理范围或保护配置','Unable to read the scan scope or its protection settings'],
   paused:['已停止扫描','Scan stopped'],
-  summary:['{stage} · 共 {nodes} 个目录 · 初始深度 {depth}（点 + 可逐级深入，不统计体积）','{stage} · {nodes} folders · initial depth {depth} (click + to drill deeper)'],
+  summary:['{stage} · 共 {nodes} 个目录 · 初始深度 {depth} · 仅统计已扫描的可见文件，可点 + 深入','{stage} · {nodes} folders · depth {depth} · visible bytes scanned so far, use + to inspect deeper'],
+  bySize:['按体积排序','Largest first'], byName:['按名称排序','Sort by name'],
   drillDown:['继续向下一级扫描 (+{count})','Scan one level deeper (+{count})'],
   drillDownUnknown:['继续向下一级扫描','Scan one level deeper'],
   loadMore:['继续加载下一批子目录 (+{count})','Load next batch of subfolders (+{count})'],
@@ -296,6 +298,34 @@ const t = (key, values={}) => labels[key][Number(lang === 'en')].replace(/\{(\w+
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const badge = status => '<span class="badge '+status+'">'+t(status)+'</span>';
 const nodes = new Map();
+let bySize = !!config.bySize, sizesDirty = false;
+function refreshSizes() {
+  if (!sizesDirty) return;
+  sizesDirty = false;
+  // Children arrive after the parent, including pages loaded on demand.
+  for (const node of [...nodes.values()].reverse()) {
+    if (node.directBytes == null || !node.button.querySelector('[data-size]')) continue;
+    node.scannedBytes = node.childIds.reduce((sum,id)=>sum+(nodes.get(id).scannedBytes || 0),node.directBytes);
+    node.partial = Boolean(node.hasMore || node.limited || node.excluded || node.scanLimited ||
+      node.childIds.some(id=>nodes.get(id).directBytes == null || nodes.get(id).partial));
+    const n = node.scannedBytes;
+    const scale = n ? Math.min(4,Math.floor(Math.log2(n)/10)) : 0;
+    const value = n / 1024**scale;
+    const shown = node.partial ? Math.floor(value * 10)/10 : Number(value.toFixed(1));
+    const suffix = ['B','KiB','MiB','GiB','TiB'][scale];
+    node.button.querySelector('[data-size]').textContent = node.partial && !n ? ' · —' :
+      ' · ' + (node.partial ? '≥ ' : '') + shown + ' ' + suffix;
+    if (node.childIds.length < 2) continue;
+    const ordered = [...node.childIds].sort((a,b)=>{
+      const x = nodes.get(a), y = nodes.get(b);
+      return (bySize && (y.scannedBytes ?? -1) - (x.scannedBytes ?? -1)) || x.order - y.order;
+    });
+    if (ordered.some((id,i)=>id!==node.childIds[i])) {
+      node.childIds = ordered;
+      for (const id of ordered) node.children.insertBefore(nodes.get(id).item,node.moreLi);
+    }
+  }
+}
 const inventories = new Map();
 const drafts = new Map();
 const reviewQuestions = new Map();
@@ -482,6 +512,7 @@ function addNode(data, opts = {}) {
     $('root').textContent = data.path;
     $('root').title = data.path;
   } else {
+    node.order = parent.childIds.length;
     parent.childIds.push(data.id);
     parent.children.insertBefore(item, parent.moreLi);
     if (parent.level >= 1 && parent.childIds.length > BRANCH_LIMIT && !userToggled.has(parent.id)) {
@@ -502,11 +533,13 @@ function refreshNodeCard(node) {
   } else {
     typeEl.hidden = false;
     const prefix = node.kind && node.status === 'review' ? t('candidate') + ' · ' : '';
-    typeEl.innerHTML = '<strong>'+prefix+t(node.kind ?? 'unknown')+'</strong>';
+    typeEl.innerHTML = '<strong>'+prefix+t(node.kind ?? 'unknown')+'</strong><span data-size></span>';
+    sizesDirty = true;
   }
   refreshCollapseControl(node);
 }
 function update(data, opts = {}) {
+  sizesDirty = true;
   const existingNode = nodes.get(data.id);
   const isNew = !existingNode;
   const node = existingNode ?? addNode(data, opts);
@@ -878,6 +911,7 @@ function finishDrafts() {
 }
 function drawLines() {
   frame = 0;
+  refreshSizes();
   applyTreeFilters();
   const board = $('board');
   const visibleNodes = [...nodes.values()].filter(isVisibleInTree);
@@ -931,6 +965,7 @@ function drawLines() {
   $('scan-pulse').hidden = !scanning;
   $('stop-scan').hidden = !scanning;
   $('summary').textContent = t('summary',{stage:t(overall),nodes:nodes.size,depth:config.depth});
+  $('size-order').textContent = t(bySize ? 'byName' : 'bySize');
   $('expand-all').textContent = t(collapsed.size ? 'expandAll' : 'collapseDeep');
 }
 function render(immediate) {
@@ -1135,6 +1170,11 @@ $('drafts').addEventListener('click', event => {
   expandedDraftTables.add(btn.dataset.expandRows);
   draftSelection = undefined;
   renderDrafts();
+});
+$('size-order').addEventListener('click',() => {
+  bySize = !bySize;
+  sizesDirty = true;
+  render(true);
 });
 $('expand-all').addEventListener('click',() => {
   if (collapsed.size) {

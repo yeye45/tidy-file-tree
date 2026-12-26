@@ -30,7 +30,7 @@ from safety import (BENIGN_SYSTEM_DESCENDANTS, SafetyError, MARKER_FIELDS, NESTE
                     PROTECTED_NAMES, SAVE_AREAS, active_game_save, assert_no_links, block_kind, compile_nested_protection, encode_tsv,
                     env_dependency_reason, is_reparse, is_skeleton_path, is_system_attr,
                     is_system_protected_file, is_system_root, key, load_markers,
-                    nested_policy_verdict, nested_verdict, normal, organize_dir, read_tsv, replace_path,
+                    nested_policy_verdict, nested_verdict, normal, organize_dir, read_path_check, read_tsv, replace_path,
                     state_home, toolchain_marker_reason, within)
 
 FIELDS = ('seq', 'run_id', 'ts', 'op', 'before', 'after', 'reason', 'status')
@@ -837,6 +837,15 @@ def scan_entry(item, root, protection):
     """
     if item.name.casefold() == '_organize':
         return False, 'internal'
+    try:
+        return _inspect_scan_entry(item, root, protection)
+    except (OSError, SafetyError):
+        # Even the name may be hidden when Windows cannot resolve the alias.
+        return False, 'protected'
+
+
+@read_path_check()
+def _inspect_scan_entry(item, root, protection):
     marker = block_kind(item.path, protection.markers)
     if marker in ('SECRET', 'FOREIGN'):
         return False, marker

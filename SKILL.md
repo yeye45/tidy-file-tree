@@ -28,6 +28,7 @@ description: >
 
 - 按 [第一轮派发模板](references/probe-task.md) 一目录一任务，尽量一次交齐目标、范围、证据和返回约定。让宿主在许可和能力范围内大量并行，超出容量排队。无需按模型缓存命中率分配。宿主没有子代理时自行按目录独立调查。
 - 交付 [S1/S2 结构](references/probe-schema.md)。完整目录或单文件用 `whole`，容器调查者同时完成 [单元清点](references/unit-inventory.md)。只对需要调查的子容器继续派发。参考 [结构与反例](references/judgment.md) 判断用途和依赖。证据不足时标明未知原因，先保留。不要在此轮决定最终去向。
+- 先确认目录用途。已核实的项目、工具链或一组有依赖的安装介质应保持完整，避免把内部组件逐个拆组。IDM 的历史分类目录（如 `Compressed`、`Programs`、`Documents`）和聊天下载目录默认逐项核对，保留配套文件，禁止整目录放进隔离区。
 - 子代理只交自己的分片。主代理检查路径、重叠、缺项和冲突后发布。保留冲突双方原文，不按到达顺序覆盖。运行 `coverage <根> --json`，只补查缺项或有矛盾的单元。未核对、不可读和只报数量都不能算全部完成。
 
 ## 第二轮 · 全局归组与去向
@@ -41,6 +42,7 @@ description: >
 ## 执行与收尾
 
 - 依照 [执行、预演与恢复](FLOW.md#s5-执行) 使用四列动作表。所有待执行动作先预演，核实来源与最终路径。用户确认本次预演后才用同一份动作表及回执执行。内容变化后重新预演并确认。跨卷需显式授权目标根。不要把旧版 `plan` 生成的策略草稿当作已确认的全局去向。
+- 安装包默认保留，尤其是旧版、小众或特别版。优先考虑已有的安装包库，跨盘归档需核对目标和授权。不要根据版本、大小或下载来源判断为垃圾。
 - 不拆分绑定成员。分散的多路径单元只能保留或待核。专用运行环境、安装器和声库、模型及其配置路径默认保留，先核实依赖，是否纳入移交用户决定。套壳目录存在启动、索引或路径依赖时整体保留。
 - 遇到中断先查日志和未完成事务，再按恢复流程处理。收尾分别报告范围缺项、确认单元、未决去向、用户待选、实际执行、拦截和剩余数量。附上日志及对应撤销方式。部分预览和已执行一批均不能证明全局完成。
 
@@ -48,7 +50,7 @@ description: >
 
 当用户要求整理整个系统盘（如「帮我整理一下 C 盘」）时，**按以下顺序执行，禁止跳过**：
 
-1. **先只读观察，不写状态**：先跑 `tidy-file-tree scan C:\ --tree --depth 3`（只读、无需额外开关，depth 3 可直接展开到 `Users/<用户>/Downloads`、`Desktop`、`Documents` 等常用目录），向用户汇报自动保护跳过区与可整理用户区。
+1. **先只读观察，不写状态**：先跑 `tidy-file-tree scan C:/ --tree --depth 3`（只读、无需额外开关，depth 3 可直接展开到 `Users/<用户>/Downloads`、`Desktop`、`Documents` 等常用目录），向用户汇报自动保护跳过区与可整理用户区。
 2. **先建议缩小范围，确认后再放开**：优先询问用户是只想整理具体子目录（如 `Downloads`、`Desktop` 或某资料文件夹），还是确实要以 `C:\` 为根整理。**严禁 AI 擅自静默加 `--allow-system-drive`**，必须获得用户明确同意后，才在所有统一入口命令（`setup` / `decisions` / `plan` / `ui` / `apply` / `history` / `undo` / `recover` / `markers`，`scan` 与 `progress` 亦可透传）或对应 PowerShell 桥接脚本（`scripts/markers.ps1` / `apply.ps1` / `plan.ps1` / `undo.ps1` / `recover.ps1` 的 `-AllowSystemDrive`）中显式传入。
 3. **五层硬保护始终生效**：系统盘模式下代码仍强制拦截：① `Windows`/`Program Files`/`ProgramData`/`AppData`/`Recovery`/`.ssh` 等强制禁区；② 系统盘根级驱动/引导目录（`Boot`/`EFI`/`Drivers`/`Intel`/`AMD`/`NVIDIA`/`Dell` 等）；③ 用户主目录隐藏配置（`C:\Users\<用户>\.*`）与 `NTUSER.DAT`/`pagefile.sys`/`hiberfil.sys` 等系统关键文件；④ Windows `FILE_ATTRIBUTE_SYSTEM` 系统属性项；⑤ 骨架目录本身（`C:\`、`C:\Users`、`C:\Users\<用户>` 及 `Desktop`/`Documents`/`Downloads`/`Pictures`/`Music`/`Videos` 等 KnownFolder 禁止移动或改名其本身，仅允许扫描进入或把文件移入其内部）。
 4. **外置状态目录**：以 `C:\` 或 `C:\Users` 为根时，状态产物（`journal.tsv`、`markers.tsv`、`policy.json`、`probe/`、`ui.html`、`history.html`、`scope.json`）自动写入 `%LOCALAPPDATA%/tidy-file-tree-system-state/<摘要>/`，绝不创建 `C:\_organize`，也无需管理员权限；不要去 `C:\_organize` 寻找产物。撤销时需传入真实的外部 `journal.tsv` 路径并带 `--allow-system-drive`。
@@ -132,6 +134,8 @@ path  kind  by  note  ts
 ---
 
 ## 隔离区复核
+
+清理目标先在工作台「按体积查看」，区分已统计体积、可回收估计和实际释放量。缓存清理、项目工具清理、应用内迁移、跨盘归档可通过 [第二轮建议](references/grouping-task.md) 单独列出，本次保留原位。不要把目录逻辑大小计作已释放空间。
 
 移动到 `_待删除/` 是可预演撤销的隔离。清理目标的覆盖核对完成后，主动整理复核清单并告知下一步。
 

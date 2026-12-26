@@ -13,7 +13,7 @@ import webbrowser
 from executor import Journal, guard, scan_entry
 from safety import (SafetyError, assert_no_links, block_kind, is_reparse,
                     is_system_attr, key,
-                    normal, within)
+                    normal, read_path_check, within)
 from scan_drafts import INTACT_KINDS, inventory, proposals
 from signals import VID_EXT, bucket, sig_bin_plus_data, sig_sequence, sig_unity, sig_vm
 
@@ -114,7 +114,8 @@ def scan_protection(root):
     root = journal.root
     assert_no_links(root)
     protection = journal.protection(inherit_cache_cleanup=True, include_skips=True)
-    guard(root, root, protection, allow_root=True, allow_container=True)
+    with read_path_check():
+        guard(root, root, protection, allow_root=True, allow_container=True)
     return root, protection
 
 
@@ -135,7 +136,12 @@ def inspect_level(path, root, protection):
                 if reason != 'internal':
                     hidden += 1
                 continue
-            entries.append({'name': item.name, 'dir': is_dir})
+            try:
+                size = 0 if is_dir else item.stat(follow_symlinks=False).st_size
+            except OSError:
+                hidden += 1
+                continue
+            entries.append({'name': item.name, 'dir': is_dir, 'size': size})
     return entries, sorted(children, key=lambda child: (child[0].name.casefold(), child[0].name)), hidden, limited
 
 
@@ -176,6 +182,7 @@ def classify(entries, hidden, limited):
     review = partial_layout or kind is None or limited or (hidden and basis in ('dominant', 'sequence')) or (
         basis == 'dominant' and (len(files) < 2 or bool(directories)))
     result = {'status': 'review' if review else 'judged', 'kind': kind, 'basis': basis,
+              'directBytes': sum(f.get('size', 0) for f in files),
               'files': len(files), 'folders': sum(entry['dir'] for entry in entries),
               'excluded': hidden, 'limited': limited}
     if basis == 'sequence':
@@ -197,7 +204,8 @@ def observations(root, protection, depth):
         try:
             if path != root and is_system_attr(path):
                 raise SafetyError('protected')
-            guard(path, root, protection, allow_root=path == root, allow_container=True)
+            with read_path_check():
+                guard(path, root, protection, allow_root=path == root, allow_container=True)
             entries, children, excluded, limited = inspect_level(path, root, protection)
             scan_limited = False
             if limited and level < depth:
@@ -242,7 +250,8 @@ def observations(root, protection, depth):
                 try:
                     if is_reparse(child) or is_system_attr(child):
                         raise SafetyError('protected')
-                    guard(child, root, protection, allow_container=True)
+                    with read_path_check():
+                        guard(child, root, protection, allow_container=True)
                 except SafetyError:
                     marker = 'protected'
                     incomplete.add(node)
@@ -286,7 +295,8 @@ def expand_node(root, protection, rel_path, *, child_limit=EXPAND_LIMIT,
         raise SafetyError('展开路径超出扫描根目录')
     if target != root and is_system_attr(target):
         raise SafetyError('命中 Windows 系统属性文件或目录，禁止操作')
-    guard(target, root, protection, allow_root=target == root, allow_container=True)
+    with read_path_check():
+        guard(target, root, protection, allow_root=target == root, allow_container=True)
     if isinstance(child_limit, bool):
         raise ValueError('invalid limit')
     page_limit = max(1, min(EXPAND_MAX_LIMIT, int(child_limit)))
@@ -319,7 +329,8 @@ def expand_node(root, protection, rel_path, *, child_limit=EXPAND_LIMIT,
         try:
             if is_reparse(child) or is_system_attr(child):
                 raise SafetyError('protected')
-            guard(child, root, protection, allow_container=True)
+            with read_path_check():
+                guard(child, root, protection, allow_container=True)
             c_entries, c_children, c_excluded, c_limited = inspect_level(child, root, protection)
             res = classify(c_entries, c_excluded, c_limited)
             if c_limited:
@@ -356,11 +367,11 @@ def expand_node(root, protection, rel_path, *, child_limit=EXPAND_LIMIT,
     }
 
 
-def make_server(root, depth, lang):
+def make_server(root, depth, lang, *, by_size=False):
     token = secrets.token_urlsafe(24)
     page_path = '/' + token + '/'
     template = TEMPLATE.read_text(encoding='utf-8')
-    page = template.replace('__SCAN_CONFIG__', json.dumps({'lang': lang, 'depth': depth},
+    page = template.replace('__SCAN_CONFIG__', json.dumps({'lang': lang, 'depth': depth, 'bySize': by_size},
                                                           ensure_ascii=True).replace('<', r'\u003c')).encode('utf-8')
 
     class Handler(BaseHTTPRequestHandler):
@@ -436,11 +447,11 @@ def make_server(root, depth, lang):
     return server, f'http://127.0.0.1:{server.server_port}{page_path}'
 
 
-def main(path, depth, lang, *, open_browser=True):
+def main(path, depth, lang, *, open_browser=True, by_size=False):
     if not 0 <= depth <= 12:
         raise SafetyError('目录树深度须在 0 到 12 之间')
     root, _ = scan_protection(path)
-    server, url = make_server(root, depth, lang)
+    server, url = make_server(root, depth, lang, by_size=by_size)
     with server:
         hint = 'Open in a browser. Press Ctrl+C to stop.' if lang == 'en' else '在浏览器打开。按 Ctrl+C 结束。'
         print(url, flush=True)

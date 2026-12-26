@@ -98,6 +98,8 @@ function noteList(notes) {
 }
 function renderPlan(batch) {
   const s = planSummary(batch);
+  const followUps = groups.filter(g=>g.status==='verified' && g.ai?.spaceAdvice && g.suggest.target===KEEP
+    && g.keys.every(k=>!places.has(k) || places.get(k)===KEEP));
   const sectionPage = pageSlice(s.sections,planPage,7);
   const totalChoices = s.questions.reduce((n,q)=>n+q.groups.length,0);
   const pending = s.unresolved.length;
@@ -115,6 +117,8 @@ function renderPlan(batch) {
     <div class="plan-heading"><div><h2>${t('整理方案')}</h2><p>${status}</p></div>
       <div class="plan-actions">
         ${s.sections.some(d=>d.rows.some(r=>!r.g.rename && r.u.sourceWitness)) ? `<button id="planSample">${t('快速抽查')}</button>` : ''}
+        ${followUps.length ? `<button id="spaceAdvice">${t('另行处理 {count} 组',{count:followUps.length})}</button>` : ''}
+        ${DATA.sizeReport ? `<button id="planSizes">${t('按体积查看')}</button>` : ''}
         ${DATA.comparison ? `<button id="planChanges">${t('对比上一版')}</button>` : ''}
         <button id="detailButton">${t('查看明细与连线')}</button>
       </div></div>
@@ -159,6 +163,8 @@ function renderPlan(batch) {
       case 'planReview': return $('reviewButton').click();
       case 'planConflict': return showReview();
       case 'planRisks': return showRisks(s);
+      case 'spaceAdvice': return showSpaceAdvice(followUps);
+      case 'planSizes': return showSizes();
       case 'planSample': return showSample(s);
       case 'planChanges': return showChanges();
       case 'preferencesButton': return showPreferences();
@@ -167,6 +173,28 @@ function renderPlan(batch) {
       case 'changeRequest': return requestChange();
     }
   };
+}
+function showSpaceAdvice(rows) {
+  const labels = new Map([['cache','应用内清缓存'],['app','应用内迁移'],['project','项目工具清理'],['volume','跨盘归档']]);
+  showRows(t('腾空间建议'), rows.sort((a,b)=>(b.sizeBytes ?? -1)-(a.sizeBytes ?? -1)), g=>{
+    const advice = g.ai.spaceAdvice;
+    return `<button class="locate" data-locate="${esc(g.id)}"><strong>${esc(sourceTitle(g))} · ${esc(t(labels.get(advice.kind) || '另行处理'))}</strong>
+      <small>${'sizeBytes' in g ? esc(groupSize(g))+' · ' : ''}${esc(advice.note)}</small></button>`;
+  },`<p>${t('这些项目在本次计划中保留原位。建议需单独核实，不会随草稿执行。')}</p>`,g=>g._hay);
+}
+function groupSize(g) {
+  if (g.sizeBytes == null) return t('未统计');
+  const n = g.sizeBytes;
+  const scale = n ? Math.min(4, Math.floor(Math.log2(n)/10)) : 0;
+  const value = n / 1024**scale;
+  const shown = g.sizePartial ? Math.floor(value * 10)/10 : Number(value.toFixed(1));
+  return (g.sizePartial ? '≥ ' : '') + shown + ' ' + ['B','KiB','MiB','GiB','TiB'][scale];
+}
+function showSizes() {
+  const rows = groups.filter(g=>'sizeBytes' in g).sort((a,b)=>(b.sizeBytes ?? -1)-(a.sizeBytes ?? -1));
+  showRows(t('按体积查看'),rows,g=>
+    `<button class="locate" data-locate="${esc(g.id)}"><strong>${esc(groupSize(g))} · ${esc(sourceTitle(g))}</strong><small>${guidanceLine(g)}</small></button>`,
+    `<p>${t('按已统计的文件大小降序排列。≥ 表示部分统计，受保护或超时的内容未计入。同盘移动释放 0 字节。')}</p>`,g=>g._hay);
 }
 function sourceTitle(g) {
   if (g.units.length === 1) return g.units[0].relative || g.name;
