@@ -1,5 +1,9 @@
 // Embedded in the offline and live review boards. Group only by explicit paths and agent IDs.
-let planPage = 0;
+let planPage = 0, offlineFeedback = false;
+const pendingGroups = new Set(DATA.pendingGroups || []);
+function markRequested(spec) {
+  for (const id of spec.groups || groups.map(g=>g.feedbackId)) pendingGroups.add(id);
+}
 const inPlan = () => document.body.classList.contains('summary-mode');
 const number = n => n.toLocaleString(language);
 function pageSlice(rows, requested, size) {
@@ -9,7 +13,7 @@ function pageSlice(rows, requested, size) {
     <button data-page="${pos-1}" ${pos ? '' : 'disabled'}>${t('上一页')}</button>
     ${pos+1} / ${count}
     <button data-page="${pos+1}" ${pos+1<count ? '' : 'disabled'}>${t('下一页')}</button></div>`;
-  return {rows:rows.slice(pos*size,(pos+1)*size),nav};
+  return {pos,rows:rows.slice(pos*size,(pos+1)*size),nav};
 }
 function showDetails(id,tab) {
   if ($('overview').open) $('overview').close();
@@ -98,7 +102,7 @@ function noteList(notes) {
 }
 function renderPlan(batch) {
   const s = planSummary(batch);
-  const followUps = groups.filter(g=>g.status==='verified' && g.ai?.spaceAdvice && g.suggest.target===KEEP
+  const followUps = groups.filter(g=>verified(g) && g.ai?.spaceAdvice && g.suggest.target===KEEP
     && g.keys.every(k=>!places.has(k) || places.get(k)===KEEP));
   const sectionPage = pageSlice(s.sections,planPage,7);
   const totalChoices = s.questions.reduce((n,q)=>n+q.groups.length,0);
@@ -107,50 +111,78 @@ function renderPlan(batch) {
   const folders = sectionPage.rows.map((d,i)=>`<button class="plan-row" data-section="${i}">
     ${d.folder ? '<span class="brand-icon" aria-hidden="true"></span>' : ''}
     <strong>${esc(d.title)}</strong><span class="amount">${t('{count} 项',{count:number(d.rows.length)})}</span><span class="chev">›</span></button>`).join('');
-  const actions = s.moves + s.renames;
-  const status = [
-    t('移动 {count} 项',{count:number(s.moves)}),t('保留 {count} 项',{count:number(s.kept)}),
-    s.renames && t('改名 {count} 项',{count:number(s.renames)}),
-    s.newFolders && t('新目标目录 {count} 个',{count:number(s.newFolders)})
-  ].filter(Boolean).join(' · ');
+  const draft = plannedActions();
+  const add = batch.reduce((n,g)=>n+g.keys.length,0);
+  const keep = batch.reduce((n,g)=>n+(g.suggest.target===KEEP?g.keys.length:0),0);
+  const unscheduled = unitKeys.size - places.size - add;
+  const headline = currentConflicts.size ? t('请先解决草稿里的路径冲突')
+    : add && !keep && !places.size ? t('建议将 {count} 项移到 {folders} 个文件夹',{count:number(add),folders:number(new Set(batch.map(g=>g.suggest.target)).size)})
+    : add ? t('有 {count} 项建议可以加入草稿',{count:number(add)})
+    : draft.length ? t('草稿中有 {count} 项变动可以预演',{count:number(draft.length)})
+    : totalChoices ? t('有 {count} 个问题可以由你决定',{count:number(s.questions.length)})
+    : pending ? t('部分项目还需要核实')
+    : s.kept ? t('本次安排全部保持原位') : t('暂时没有可用的整理建议');
+  const summary = [];
+  if (add) {
+    if (add-keep && (keep || places.size)) summary.push(t('建议移动 {count} 项',{count:number(add-keep)}));
+    if (keep) summary.push(t('建议保留 {count} 项',{count:number(keep)}));
+  }
+  if (places.size) summary.push(t('草稿已记录 {count} 项，其中 {changes} 项会改变位置或名称',{count:number(places.size),changes:number(draft.length)}));
+  if (unscheduled) summary.push(t('另有 {count} 项暂不处理',{count:number(unscheduled)}));
+  const ready = !add && !draft.length && totalChoices && !currentConflicts.size;
+  const choice = `<button id="choicesButton" class="${ready?'primary':'plan-choice'}">${t('查看 {n} 个问题，涉及 {groups} 组',{n:number(s.questions.length),groups:number(totalChoices)})} ›</button>`;
+  const preview = draft.length ? t(DATA.manualPreview?'保存 {count} 项变动，交给 AI 预演':LIVE?'预演草稿中的 {count} 项变动':'核对并导出 {count} 项变动',{count:number(draft.length)}) : t('暂无需要预演的变动');
+  const advisory = pending || !groups.length ? t('缺少依据时，请回到对话让 AI 补充检查。') : '';
+  const adviceButton = followUps.length ? `<button id="spaceAdvice">${t('查看 {count} 条腾空间建议',{count:number(followUps.length)})}</button>` : '';
+  const sizeButton = DATA.sizeReport ? `<button id="planSizes">${t('按体积查看')}</button>` : '';
   $('planContent').innerHTML = `
-    <div class="plan-heading"><div><h2>${t('整理方案')}</h2><p>${status}</p></div>
+    <div class="plan-context">${t(DATA.spaceGoal?'清理腾空间':'整理方案')} <span>·</span> ${t(LIVE?'本地实时服务':'离线方案')}</div>
+    ${DATA.spaceGoal ? spaceOverview(followUps,sizeButton+adviceButton) : ''}
+    ${DATA.pendingFeedback || offlineFeedback ? `<div class="feedback-banner" role="status">
+      ${LIVE ? t('存在待处理的反馈，当前显示的是提交反馈时的方案。') : t('已导出反馈，请把文件交给当前整理对话中的 AI。')}
+      ${t('新要求尚未应用。请让 AI 更新方案，再核对已有草稿。')}
+      ${LIVE ? `<button id="refreshPlan">${t('刷新方案')}</button>` : ''}</div>` : ''}
+    <section class="plan-hero" aria-labelledby="planTitle">
+      <strong class="plan-state">${t('编辑和预演都不会移动文件')}</strong>
+      <h2 id="planTitle">${headline}</h2>
+      ${summary.length ? `<p>${summary.join(' · ')}</p>` : ''}
+      ${currentConflicts.size ? `<button id="planConflict" class="plan-alert">${t('存在 {count} 处路径冲突',{count:currentConflicts.size})}</button>` : ''}
+      ${unresolvedPlaces().length ? `<p class="plan-alert">${esc($('staleMetric').textContent)}</p>` : ''}
       <div class="plan-actions">
-        ${s.sections.some(d=>d.rows.some(r=>!r.g.rename && r.u.sourceWitness)) ? `<button id="planSample">${t('快速抽查')}</button>` : ''}
-        ${followUps.length ? `<button id="spaceAdvice">${t('另行处理 {count} 组',{count:followUps.length})}</button>` : ''}
-        ${DATA.sizeReport ? `<button id="planSizes">${t('按体积查看')}</button>` : ''}
-        ${DATA.comparison ? `<button id="planChanges">${t('对比上一版')}</button>` : ''}
-        <button id="detailButton">${t('查看明细与连线')}</button>
-      </div></div>
-    ${currentConflicts.size ? `<button id="planConflict" class="plan-alert">${t('存在 {count} 处路径冲突',{count:currentConflicts.size})}</button>` : ''}
-    ${unresolvedPlaces().length ? `<div class="plan-alert">${esc($('staleMetric').textContent)}</div>` : ''}
-    ${DATA.pendingFeedback ? `<p role="status">${t('存在待处理的反馈，当前显示的是提交反馈时的方案。')}</p>` : ''}
+        ${add ? `<button id="planAdopt" class="primary" ${currentConflicts.size?'disabled':''}>${t('将 {count} 项加入草稿',{count:number(add)})}</button>` : ''}
+        ${ready?choice:''}
+        <button id="planReview" class="${!add && draft.length?'primary':''}" ${pendingWrites || !draft.length || currentConflicts.size ? 'disabled' : ''} ${!draft.length?'hidden':''}>${preview}</button>
+        ${groups.length ? `<button id="planList">${t('查看和修改去向')}</button>` : ''}
+      </div>
+      <p class="step-copy">${add ? t('加入后可以撤销。只预演草稿中的移动和改名，执行前还需确认。') :
+        draft.length ? t(DATA.manualPreview?'系统盘需要回到对话请 AI 预演，核对后再确认执行。':LIVE?'预演后请核对新旧路径，再回到对话确认执行。':'下载方案后请交给 AI 预演，核对后再确认执行。') : advisory}</p>
+      <div role="status" class="plan-result">${esc(selectionNotice)}</div>
+    </section>
     <div class="plan-grid">
-      <section class="plan-box"><h3>${t('预计去向')} ${count(s.sections.length)}</h3>
-        <p>${t('按顶层目录汇总草稿和可采纳建议。未安排项留在原处。')}</p>
+      <section class="plan-box destinations"><h3>${t('预计去向')}</h3>
+        <p>${t('按顶层目录查看。草稿优先，其余显示可采纳的建议。')}</p>
         ${folders || `<p>${t('暂无已安排或可采纳的去向。')}</p>`}${sectionPage.nav}
+        <div class="plan-menu">
+          ${s.sections.some(d=>d.rows.some(r=>!r.g.rename && r.u.sourceWitness)) ? `<button id="planSample">${t('快速抽查')}</button>` : ''}
+          ${DATA.spaceGoal?'':sizeButton+adviceButton}
+          ${DATA.comparison ? `<button id="planChanges">${t('对比上一版')}</button>` : ''}
+        </div>
       </section>
       <div class="plan-side">
-        <section class="plan-box"><h3>${t('需你决定')} ${count(s.questions.length)}</h3>
-          ${totalChoices ? `<button class="plan-choice" id="choicesButton">${t('查看 {n} 个问题，涉及 {groups} 组',{n:s.questions.length,groups:totalChoices})} ›</button>` : `<p>${t('目前没有需要你决定的问题。')}</p>`}
-          ${riskButton(s)}
-        </section>
+        ${totalChoices ? `<section class="plan-box"><h3>${t('可以稍后决定')} ${count(s.questions.length)}</h3>
+          <strong>${esc(s.questions[0].title)}</strong>
+          <p>${t('暂时不选，未安排的项目会留在原处。')}</p>
+          ${ready?'':choice}
+        </section>` : ''}
         <section class="plan-box"><h3>${t('AI 整理思路')}</h3>
-          ${s.notes.length ? noteList(s.notes.slice(0,4)) : `<p>${t('暂无适用的 AI 说明，可在明细中查看依据。')}</p>`}
+          ${s.notes.length ? noteList(s.notes.slice(0,3)) : `<p>${t('可以直接告诉 AI 哪些文件要放在一起或留在原处。')}</p>`}
           ${s.notes.length ? `<button class="ghost-btn" id="allNotes">${t('查看说明全文')} ›</button>` : ''}
           <div class="plan-menu"><button id="changeRequest" ${groups.length?'':'disabled'}>${t('修改整理要求')}</button>
             ${LIVE ? `<button id="preferencesButton">${t('目录偏好')} · ${DATA.rootPreferences?.notes.length || 0}</button>` : ''}</div>
         </section>
       </div>
     </div>
-    <div class="plan-foot"><div><strong>${t('草稿 {count} 项',{count:number(s.draft)})}</strong>
-      <p>${t('采纳只更新本地草稿，预演后仍需确认执行。')}</p></div>
-      <div class="plan-actions">
-        ${batch.length ? `<button id="planAdopt" class="primary">${t('采纳已核实的 {count} 组',{count:number(batch.length)})}</button>` : ''}
-        <button id="planReview" class="${batch.length?'':'primary'}" ${pendingWrites || (!s.draft && !currentConflicts.size) ? 'disabled' : ''}>${t(LIVE?'预演草稿':'核对并导出草稿')}</button>
-      </div>
-    </div>
-    <p role="status">${esc(selectionNotice || (actions===0 && s.kept && !pending && !totalChoices ? t('当前方案没有移动或改名。') : ''))}</p>`;
+    <div class="plan-foot">${riskButton(s)}<button id="detailButton" class="ghost-btn">${t('高级连线编辑')} ›</button></div>`;
   selectionNotice = '';
   $('planContent').onclick = event => {
     const b = event.target.closest('button');
@@ -158,6 +190,8 @@ function renderPlan(batch) {
     if (b.dataset.section !== undefined) return showSection(sectionPage.rows[Number(b.dataset.section)]);
     if (b.dataset.page !== undefined) {planPage = Number(b.dataset.page); renderPlan(batch); return;}
     switch (b.id) {
+      case 'planList': return showPlanList();
+      case 'refreshPlan': return location.reload();
       case 'detailButton': return showDetails();
       case 'planAdopt': return adopt(batchCandidates());
       case 'planReview': return $('reviewButton').click();
@@ -174,11 +208,24 @@ function renderPlan(batch) {
     }
   };
 }
+const adviceKinds = new Map([['cache','应用内清缓存'],['app','应用内迁移'],['project','项目工具清理'],['volume','跨盘归档']]);
+function spaceOverview(followUps,buttons) {
+  const advice = new Set(followUps);
+  const top = groups.filter(g=>g.sizeBytes!=null).sort((a,b)=>b.sizeBytes-a.sizeBytes).slice(0,3);
+  return `<section class="plan-box space-card">
+    <h3>${t('占用空间最大的项目')}</h3>
+    <p>${t('显示已统计的文件大小。≥ 表示仅统计了一部分。同盘移动释放 0 字节。')}</p>
+    ${top.map(g=>`<div class="space-line"><strong>${esc(sourceTitle(g))}</strong><b>${esc(groupSize(g))}</b>
+      <span class="amount-track"><i style="width:${top[0].sizeBytes ? 100*g.sizeBytes/top[0].sizeBytes : 0}%"></i></span>
+      ${advice.has(g)?`<small>${t(adviceKinds.get(g.ai.spaceAdvice.kind) || '另行处理')} · ${esc(g.ai.spaceAdvice.note)}</small>`:''}</div>`).join('') || `<p>${t('暂无体积数据，请让 AI 在允许范围内补充统计。')}</p>`}
+    <div class="plan-menu">${buttons}</div>
+    <small>${t('腾空间建议需单独确认。可释放空间尚未估算，本页未测量实际释放量。')}</small>
+    </section>`;
+}
 function showSpaceAdvice(rows) {
-  const labels = new Map([['cache','应用内清缓存'],['app','应用内迁移'],['project','项目工具清理'],['volume','跨盘归档']]);
   showRows(t('腾空间建议'), rows.sort((a,b)=>(b.sizeBytes ?? -1)-(a.sizeBytes ?? -1)), g=>{
     const advice = g.ai.spaceAdvice;
-    return `<button class="locate" data-locate="${esc(g.id)}"><strong>${esc(sourceTitle(g))} · ${esc(t(labels.get(advice.kind) || '另行处理'))}</strong>
+    return `<button class="locate" data-locate="${esc(g.id)}"><strong>${esc(sourceTitle(g))} · ${esc(t(adviceKinds.get(advice.kind) || '另行处理'))}</strong>
       <small>${'sizeBytes' in g ? esc(groupSize(g))+' · ' : ''}${esc(advice.note)}</small></button>`;
   },`<p>${t('这些项目在本次计划中保留原位。建议需单独核实，不会随草稿执行。')}</p>`,g=>g._hay);
 }
@@ -276,14 +323,14 @@ function feedbackForm(options=[]) {
     ${option.preview.length ? `<pre>${esc(exampleTree(option.preview))}</pre>` : ''}
     </label>`).join('');
   return `<form id="feedbackForm">
-    ${cards ? `<p>${t('目录示例仅用于比较。实际路径以正式预演为准。')}</p>
+    ${cards ? `<p class="info-note">${t('这里的选项只用于反馈，草稿不会改变。实际路径以预演为准。')}</p>
       <div class="strategies">${cards}</div>
       <label><input type="radio" name="strategy" value=""> ${t('自定义方案')}</label>` : ''}
     <label class="feedback-label">${t(cards?'补充说明或填写自己的方案':'你的整理要求')}
-      <textarea id="requestText" maxlength="4000" rows="3" placeholder="${esc(t('例如，补丁跟随游戏，攻略单独归档。'))}"></textarea>
+      <textarea id="requestText" maxlength="4000" rows="2" placeholder="${esc(t('例如，补丁跟随游戏，攻略单独归档。'))}"></textarea>
     </label>
-    <small>${t('反馈仅用于本次规划。')}${t(LIVE?'反馈仅保存到本次整理目录。回到整理对话让 Agent 读取，无需复制内容。':'下载后把反馈文件交给当前整理对话中的 Agent。')}</small>
-    <div class="plan-menu"><button class="primary" id="submitFeedback" type="submit">${t(LIVE?'保存反馈，交给 Agent 重新规划':'下载反馈文件')}</button>
+    <small>${t(LIVE?'要求仅保存到本次任务，请回到对话让 AI 读取。':'下载后将要求文件交给当前对话中的 AI。')}</small>
+    <div class="plan-menu"><button class="primary" id="submitFeedback" type="submit">${t(LIVE?'保存要求，回对话请 AI 重新规划':'下载要求，交给 AI 重新规划')}</button>
       <button id="copyRequest" type="button">${t('复制要求')}</button></div>
     <div id="feedbackResult" role="status"></div></form>`;
 }
@@ -324,6 +371,9 @@ function bindFeedback(spec, title, options=[]) {
     const body = JSON.stringify(data);
     if (!LIVE) {
       download('tidy-file-tree-feedback.json',body,'application/json');
+      offlineFeedback = true;
+      markRequested(data);
+      refresh();
       result.textContent = t('已导出反馈，草稿和文件保持不变。');
       return;
     }
@@ -336,11 +386,12 @@ function bindFeedback(spec, title, options=[]) {
       const {id} = await response.json();
       if (!/^[a-f0-9]{64}$/.test(id)) throw new Error();
       DATA.pendingFeedback = true;
+      markRequested(data);
       if (form.isConnected) {
         form.replaceChildren();
         const notice = document.createElement('p');
         notice.setAttribute('role','status');
-        notice.textContent = t('反馈已保存。回到整理对话让 Agent 读取，更新方案后刷新页面。');
+        notice.textContent = t('要求已保存，草稿未改变。回到对话让 AI 读取要求，更新方案后刷新页面。');
         form.append(notice);
         if (data.text && data.text.length <= 240 && DATA.rootPreferences) {
           const remember = document.createElement('button');
@@ -375,13 +426,16 @@ function showChoices(questions) {
     const details = multiple ? list.slice(0,3).map(g=>esc(sourceTitle(g))).join(' · ') + (list.length>3?' …':'') :
       (sourceTitle(selected) === title ? '' : esc(sourceTitle(selected)) + ' · ') + guidanceLine(selected);
     openOverview(t('需你决定')+` · ${pos+1} / ${questions.length}`,`
-      <h3>${esc(title)}</h3><p>${details}</p>
-      <button id="choiceDetails">${t('查看涉及的 {count} 组',{count:list.length})} ›</button>
-      ${options.length ? feedbackForm(options) : ''}
+      <div class="question-line"><h3 class="question-title">${esc(title)}</h3>
+        <button id="deferChoice">${t('稍后再决定')}</button></div>
+      <div class="question-line"><span>${details}</span>
+        <button class="ghost-btn" id="choiceDetails">${t('查看涉及的 {count} 组',{count:list.length})} ›</button></div>
+      ${list.some(g=>pendingGroups.has(g.feedbackId))?`<p class="feedback-banner">${t('已提出修改要求，等待 AI 更新方案。')}</p>`:''}
+      ${options.length ? feedbackForm(options) : `<p>${t('可以稍后再选，未安排的项目会留在原处。')}</p>`}
       <details ${options.length ? '' : 'open'}><summary>${t('直接调整本地草稿')}</summary>
       ${canAssign ? `<div class="plan-menu"><input type="search" id="choiceSearch" placeholder="${t('搜索目标')}" aria-label="${t('搜索目标')}">
         <select id="choiceTarget" aria-label="${t('目标目录')}"></select></div>` : ''}
-      <div class="plan-menu">
+      <p>${t('以下操作立即更新草稿，可撤销。')}</p><div class="plan-menu">
         <button id="choiceKeep">${t(state(selected).count ? '未安排项保持原位' : '保持原位')}</button>
         ${selected.rename?.target ? `<button id="choiceRename" class="primary">${t('确认改名')}</button>` : ''}
         ${canAssign ? `<button id="choiceApply" class="primary">${t('指定去向并加入草稿')}</button>` : ''}
@@ -391,6 +445,10 @@ function showChoices(questions) {
     const spec = {kind:'question',scope:topic?.id || selected.feedbackId,groups:list.map(g=>g.feedbackId)};
     if (!topic && selected.reviewQuestion) Object.assign(spec,{kind:'section',scope:title});
     bindFeedback(spec,title,options);
+    $('deferChoice').onclick = () => {
+      if (pos+1<questions.length) draw(pos+1);
+      else $('overview').close();
+    };
     $('choiceDetails').onclick = () => multiple ? showRows(title,list,groupLink,'',g=>g._hay) : showDetails(selected.id);
     $('overviewBody').querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>draw(Number(b.dataset.page)));
     function answer(dest) {

@@ -5,30 +5,37 @@
 <p align="center">简体中文 | <a href="README.en.md">English</a></p>
 <p align="center">
   <a href="https://www.python.org/downloads/"><img alt="Python 3.9+" src="https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&amp;logoColor=white"></a>
-  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-green.svg"></a>
+  <a href="LICENSE"><img alt="MIT-NC License" src="https://img.shields.io/badge/License-MIT--NC-blue.svg"></a>
   <a href="https://github.com/yeye45/tidy-file-tree/actions/workflows/ci.yml"><img alt="GitHub Actions" src="https://img.shields.io/github/actions/workflow/status/yeye45/tidy-file-tree/ci.yml?label=actions"></a>
   <a href="https://yeye45.github.io/tidy-file-tree/"><img alt="Docs" src="https://img.shields.io/badge/docs-online-blue"></a>
 </p>
 
-**按目录结构整理文件。先预览，确认后再移动。**
+**先看哪些文件应该放在一起，再决定它们去哪。**
 
-TidyFileTree 是面向下载目录、软件合集和媒体库的开源整理工具。它收集目录结构与命名线索，帮助你或 AI 代理识别文件用途、归组并建议去向。你可以在浏览器工作台确认去向，预演移动或改名，并用执行日志撤销或恢复操作。
+TidyFileTree 是给 AI 助手用的文件整理 Skill，附带本地命令行工具和浏览器工作台。你可以让 AI 整理下载目录、软件合集或媒体库，先看预计去向，再挑出要改的地方。**加入草稿和预演都不会移动文件。**
 
-[项目网站](https://yeye45.github.io/tidy-file-tree/) · [快速开始](#快速开始) · [试用样本](#试用样本) · [完整流程](FLOW.md) · [使用说明](SKILL.md)
+[快速开始](#快速开始) · [试用样本](#试用样本) · [核对整理方案](#核对整理方案) · [清理腾空间](#清理腾空间) · [命令行参考](#命令行参考) · [项目网站](https://yeye45.github.io/tidy-file-tree/)
 
-[![TidyFileTree 整理流程：扫描结构、核对分组、预演动作、确认执行](site/assets/readme-workflow-zh.webp)](site/assets/readme-workflow-zh.webp)
+![整理方案示例，4 项可加入草稿，2 个模型文件夹可以稍后决定](site/assets/readme-plan-zh.png)
+
+图中有两份讲义和两个安装包，可以先把这 4 项加入草稿。两个模型文件夹可能被软件引用，暂时不确定是否合并，就让它们留在原处。
 
 ## 快速开始
 
-### 在宿主 Agent 中使用 Skill
+### 让 AI 帮你整理
 
-让宿主加载本仓库的 [SKILL.md](SKILL.md)，保留同目录的 `FLOW.md` 和 `references/`。源码可以直接运行 `python tidy_file_tree.py`。已安装 wheel 时，用 `tidy-file-tree skill-path` 找到完整的 Skill 目录，再按宿主的方式加载。安装命令行工具不会自动启用宿主或创建子代理。
+在支持本地工具和 Skill 的 AI 助手中加载 [SKILL.md](SKILL.md)。使用源码时保留整个仓库，确保助手能运行 Python 3.9 或更高版本。已安装命令行工具时，用 `tidy-file-tree skill-path` 找到 Skill 目录。
 
-第一轮由宿主并行调查各个目录，识别不可拆的最小单元。第二轮从全局判断哪些单元相关、放在哪里。Python 提供证据、范围核对、预演、执行和撤销。
+把下面的路径换成自己的，发给助手即可。
 
-### 单独使用命令行工具
+> 请用 tidy-file-tree 整理 `D:\ToSort`。课程按主题放，配套字幕和视频放在一起，保留软件安装包。先给我看整理方案。不确定的留在原处，等我核对预演并确认后再移动或改名。
 
-需要 Python 3.9 或更新版本。Windows PowerShell 用户也可使用 `scripts/` 封装。从旧版升级时，请先卸载原来用 pip 安装的软件包。
+1. **第一轮找出不能拆开的文件。** 助手可并行调查各个目录，识别完整项目、分卷压缩包或一部影片及其字幕。
+2. **第二轮决定去向。** 助手跨目录核对关联，建议保留原位、移入已有目录、新建分类或暂缓。你从实时进度页打开「整理方案」，核对这些建议。
+
+模型和子代理由宿主助手调度。Python 收集目录和文件线索，检查遗漏与冲突，提供预演、执行和撤销。单独安装命令行工具不会启动 AI。
+
+### 安装命令行工具
 
 ```bash
 git clone https://github.com/yeye45/tidy-file-tree.git
@@ -37,84 +44,130 @@ python -m pip install .
 tidy-file-tree --help
 ```
 
-### 试用样本
-
-用虚构样本体验整理方案和明细工作台。
+也可以在仓库根目录把下文的 `tidy-file-tree` 换成 `python tidy_file_tree.py`。只想看看目录结构时，运行下面的只读命令。浏览器会打开目录列表，可切换到「目录关系图」或「空间占用」。
 
 ```powershell
-$demo = New-Item -ItemType Directory -Path ("tidy-file-tree-demo-" + [guid]::NewGuid())
+tidy-file-tree scan "D:\ToSort" --tree
+```
+
+### 试用样本
+
+在仓库根目录运行下面的 PowerShell 命令。它会在用户主目录下新建一个独立的演示目录，写入虚构数据，然后打开离线工作台。
+
+```powershell
+$demoName = "tidy-file-tree-demo-" + [guid]::NewGuid()
+$demo = New-Item -ItemType Directory -Path (Join-Path $HOME $demoName)
 python tests/make_fixture.py $demo.FullName
 tidy-file-tree ui (Join-Path $demo.FullName "root") --open
 ```
 
-## 整理流程
+样本没有预填 AI 判断，初次打开可能还没有可采纳的去向。点「查看和修改去向」，搜索 `unit-0`，点第一项的「修改」，选「保持原位」。再打开这一项，试试「撤销这项安排」。上方截图展示的是 AI 已经给出建议的另一个虚构示例。
 
-1. **查看目录。** 运行 `tidy-file-tree scan "D:\ToSort" --tree`，在浏览器查看只读交互式目录树（支持自由缩放、拖动、宽分支折叠、按需逐级下钻展开）、目录类型与剧集草稿。
-2. **确定范围、清点与追踪进度。** 用 `tidy-file-tree setup ask <目录>` 查看目标（整理归类 vs 清理腾空间）、分类偏好及保护路径的问题，再用 `tidy-file-tree setup apply <目录> answers.json` 保存答案。让宿主代理按 [SKILL.md](SKILL.md) 先识别最小整理单元，再判断去向。运行 `tidy-file-tree progress <目录>` 查看两轮进度与下一步建议。「目录浏览」可查每个目录的单元数和涉及的分组，「技术详情」可查 S0–S6 阶段记录。用 `tidy-file-tree coverage <目录>` 查漏。
-3. **核对方案。** 运行 `tidy-file-tree decisions <目录>` 和 `tidy-file-tree ui <目录> --no-open`。从实时进度页点「整理方案」，查看预计去向和 AI 整理思路。点击目标目录看示例或搜索明细。在「需你决定」中处理待选问题，采纳已核实的建议后点「预演草稿」。未安排的项目留在原位。
-4. **核对并确认。** 预演页会列出每项操作的来源、预计落点和拦截原因。核对通过后，在当前整理对话中确认执行这份预演。
+## 核对整理方案
 
-「查看明细与连线」支持逐项调整、按去向查看和整理前后对比。「全范围采纳」包括筛选结果之外的组和已核实的原位保留建议。「仅采纳筛选结果」只处理筛选匹配的组。两者都跳过已部分安排、待核实、意见冲突、需要你选择和仅供复核的组。一次撤销可还原整批草稿。草稿不会移动文件，重名时请以正式预演显示的落点为准。
+| 你想做什么 | 在工作台怎么操作 |
+| --- | --- |
+| 先看大概 | 「预计去向」按顶层文件夹汇总。点进去看示例，或用「快速抽查」每次看最多 8 项。 |
+| 只改某个文件 | 点「查看和修改去向」，搜索或筛选，每页 16 项。选已有目录、填新目录的相对路径，或留在原处。 |
+| 想换一种分法 | 点「修改整理要求」或「请 AI 重新考虑这一组」。提交后回到对话，请助手读取反馈并更新受影响的分组。离线时把下载的反馈文件交给助手。 |
+| 还没想好 | 「可以稍后决定」里的问题可以跳过。没有安排的项目会留在原处。 |
+| 大部分建议都合适 | 点「将 … 项加入草稿」。其中可能包含保留原位的项目，预演只列出草稿中的移动和改名。 |
+| 检查方案变化 | 「风险与异常」可定位需要复核的项目。「对比上一版」比较最近两次保存的方案，不含浏览器草稿。 |
 
-整理思路、示例和共同问题由宿主 Agent [随第二轮回答提供](references/grouping-task.md#方案摘要与共同问题)。在「需你决定」比较目录示例，选一个方案或输入自己的要求。也可以从分类或总览点「修改整理要求」。实时模式把反馈保存在任务状态目录的 `review/` 下，回到整理对话让 Agent [读取反馈并局部重排](references/grouping-task.md#读取反馈与局部重排)。离线模式可下载反馈文件交给 Agent。提交反馈不会改动草稿或文件。点「直接调整本地草稿」则在浏览器内修改本次选择。
+**草稿、反馈和偏好分开保存。** 直接改去向会更新当前浏览器的草稿。提交反馈只告诉助手本次想怎么改。想让下次整理同一目录时也沿用一条要求，在实时页面把它存为「目录偏好」。如果浏览器提示草稿保存失败，请先导出再刷新。
 
-大目录可以先点「快速抽查」，每批最多 8 项。点分类里的「调整目录结构」可改去向、合并分支或去掉下级层次。草稿保存在当前浏览器，大草稿使用 IndexedDB。若出现保存失败提示，请先导出再刷新。
+<details>
+<summary>需要批量调整目录结构时</summary>
 
-「风险与异常」按类别定位问题。「对比上一版」只对比最近两次保存的方案，不含浏览器草稿。执行后从历史页查看实际操作摘要和主要去向。
+在分类里点「调整目录结构」可合并分支或去掉下级层次。「高级连线编辑」提供批量调整和整理前后对比。
 
-普通反馈只用于本次规划。实时页面的「目录偏好」可单独保存、编辑或移除当前根目录的长期偏好。下一次规划时 Agent 会读到这些偏好，当前方案保持不变。离线页面不包含这份偏好清单。
+「全范围采纳」会包含筛选结果之外的组及已核实的原位保留建议。「仅采纳筛选结果」只处理匹配的组。两者都会跳过已部分安排、待核实、有冲突、需要你选择或仅供复核的组。一次撤销可还原整批草稿。
 
-独立操作时，也可以用 `tidy-file-tree ui <目录> --open` 打开离线工作台，下载动作表，再用下面的命令生成预演和核对清单。
+</details>
+
+### 预演和执行
+
+1. 从实时工作台发起预演。离线时点「下载方案，交给 AI 预演」。以系统盘根目录为整理范围时，实时工作台也会先保存动作表，请回到对话让助手生成预演。
+2. 核对原路径、最终落点和拦截原因。尤其注意重名文件的实际落点。若改过草稿，重新预演。
+3. 只在满意后回到对话，明确确认执行这份预演。执行后可在「历史文件管理器」按旧目录结构查找文件现在的位置。[命令行参考](#命令行参考)里也有撤销预演命令。
+
+## 清理腾空间
+
+选择「清理腾空间」后，方案首页会优先显示已统计的较大项目。点「按体积查看」继续排查。下图中的聊天记录占 8.6 GiB，把它移到同一个卷上的另一个文件夹，**释放空间仍为 0 字节**。
+
+![示例中聊天记录可考虑应用内迁移，构建缓存只统计到至少 2.5 GiB](site/assets/readme-space-zh.png)
+
+- `≥` 表示只统计了一部分。目录树里上级已包含子目录，计算总量时不要重复相加。
+- 应用内迁移、清缓存和项目工具清理需要单独核实和确认。执行器不提供独立删除动作，采纳整理建议不会自动清缓存。
+- 只想看大小时用 `tidy-file-tree scan "D:\ToSort" --tree --size`。普通整理方案也可用 `tidy-file-tree ui "D:\ToSort" --size --open` 补充限时统计。
+
+## 命令行参考
+
+<details>
+<summary>查看进度、导出第二轮任务和处理反馈</summary>
+
+用 `tidy-file-tree setup ask "D:\ToSort"` 查看目标、偏好和保护范围问题，准备好答案后用 `tidy-file-tree setup apply "D:\ToSort" setup.json` 保存。运行 `tidy-file-tree progress "D:\ToSort"` 并保持进程运行，浏览器会显示当前进度和下一步。
+
+助手按[第一轮模板](references/probe-task.md)完成调查后，在整理范围外的工作目录运行以下命令。PowerShell 5.1 请用 `--out` 直接写 UTF-8 任务包。
+
+```powershell
+tidy-file-tree coverage "D:\ToSort" --json
+tidy-file-tree decisions "D:\ToSort" --round-two --fresh --out tasks.json
+```
+
+由助手按[第二轮模板](references/grouping-task.md)处理 `tasks.json`，生成 `answers.json` 后再回填。续跑时，导出和回填都去掉 `--fresh`，核对已过期或缺失的回答。
+
+```powershell
+tidy-file-tree decisions "D:\ToSort" --answers answers.json --fresh
+tidy-file-tree ui "D:\ToSort" --no-open
+```
+
+从实时进度页打开方案。用户提交修改要求后，用 `tidy-file-tree decisions "D:\ToSort" --feedback` 查看待处理反馈，再按[局部重排流程](references/grouping-task.md#读取反馈与局部重排)更新。若需独立打开离线工作台，用 `tidy-file-tree ui "D:\ToSort" --open`。各页面可切换中英文，也可传入 `--lang en`。
+
+</details>
+
+<details>
+<summary>用下载的动作表预演、执行和查看历史</summary>
+
+在动作表所在目录运行预演。每次预演使用新的清单文件名。
 
 ```powershell
 tidy-file-tree apply "D:\ToSort" --actions tidy-file-tree-actions.tsv --dry-run --preview-html plan.html --receipt plan.tidy-file-tree-receipt.json
 ```
 
-打开 `plan.html` 核对原路径、最终落点和拦截项，确认后使用同一份清单执行。
+打开 `plan.html` 核对。确认执行后，使用同一份动作表和预演清单。
 
 ```powershell
 tidy-file-tree apply "D:\ToSort" --actions tidy-file-tree-actions.tsv --receipt plan.tidy-file-tree-receipt.json
 ```
 
-执行后可以打开**历史文件管理器**（按整理前的旧目录结构一层层浏览文件现在去哪了）或操作日志，也可以预演撤销最近一批操作：
+用 `history` 查看记录。加 `--serve` 代替 `--open` 可实时检查文件是否仍在，并在资源管理器中定位。最后一条命令仅预演撤销最近一批操作。
 
 ```powershell
-# 生成离线 history.html（内置「历史文件管理器」与「操作日志」双视图）
 tidy-file-tree history "D:\ToSort" --open
-
-# 或启动本地实时历史文件管理器（支持一键在系统资源管理器中定位现位置）
-tidy-file-tree history "D:\ToSort" --serve
-
-# 预演撤销最近一批操作
 tidy-file-tree undo --journal "D:\ToSort\_organize\journal.tsv" --last --dry-run
 ```
 
-审批由你完成。预演清单会核对源文件身份和最终落点。
+</details>
 
-## 功能一览
+## 限制与安全说明
 
-| 功能 | 用途 |
-| --- | --- |
-| 交互式目录判断树 | 自由缩放、拖动与逐级下钻展开，用目录和文件名线索识别候选类型与剧集草稿 |
-| 实时分阶段进度看板 | `progress` 展示两轮判断进度、覆盖率、待选项与执行记录，技术详情保留 S0–S6 |
-| AI 协作与连线工作台 | 导出问题、导入回答，可视化拍板分组与单目录决策，透明展示受保护跳过项 |
-| 预演、执行与记录 | 预览路径变化与拦截项，使用同一份 JSON 清单核对后执行 |
-| 历史文件管理器与回滚 | 像资源管理器一样浏览整理前的旧目录，追踪多跳/父目录迁移现位置；`--serve` 支持一键在资源管理器定位，并可随时撤销或中断恢复 |
-| 多层安全护栏 | `NO_TOUCH` / `WORKSPACE` / `FOREIGN` / `SECRET` 标记、系统盘 `--allow-system-drive` 保护、工具链/环境变量防护与显式动作表 |
-| 中英文界面 | 工作台、目录树、进度看板与历史页均支持中英文切换，也可用 `--lang en` 启动 |
+- 主要依据文件名和目录结构，不分析照片画面或音视频内容。导出的任务包可能含有私人路径，分享前请检查。
+- 普通任务的状态保存在 `<整理根目录>\_organize\`。可用 `markers` 管理 `NO_TOUCH`、`WORKSPACE`、`FOREIGN` 和 `SECRET`。把他人目录标为 `FOREIGN` 后，扫描和整理都会跳过整棵子树。
+- Windows 系统盘可先用 `tidy-file-tree scan C:/ --tree --depth 3` 只读查看。优先选具体子目录。确需整理系统盘根目录时，经用户明确同意后再加 `--allow-system-drive`，任务状态写入 `%LOCALAPPDATA%`。系统保护仍然生效。
+- 保护区、凭据标记、链接和重解析点会拦截相关操作。日志不能替代备份。文件被外部改动或状态无法验证时，请先人工核对。
+- 集成测试覆盖 Windows PowerShell 5.1 和 PowerShell 7。macOS、Linux、真实断电和硬件损坏场景尚未实机验证。
 
 ## 深入使用
 
-查看 [完整流程](FLOW.md)、[代理规则](SKILL.md)、[反馈指南](FEEDBACK.md) 和 [限制与安全说明](#限制与安全说明)。跨卷示例、receipt 细节、动作表格式及高级恢复说明见下方折叠章节。
+[完整流程](FLOW.md) · [助手使用规则](SKILL.md) · [反馈指南](FEEDBACK.md)
 
 <details>
-<summary>高级操作与安全边界</summary>
+<summary>AI 回填、抽样检查、跨卷移动和中断处理</summary>
 
-### AI 复核、保护标记与系统盘模式
+### AI 回填
 
-`tidy-file-tree decisions <目录> --round-two` 导出全部去向任务，用 `--answers` 回填。新任务加 `--fresh`，`--need-ai` 仅筛疑难项。浏览器扫描树也可导出带冲突和命名样例的 AI 问题，再把回答导入对应节点。扫描树的回答只更新草稿。保护标记可通过 `tidy-file-tree markers <目录> --action add ...` 或 `scripts/markers.ps1` 写入 `_organize/markers.tsv`，包括 `NO_TOUCH`、`WORKSPACE`、`FOREIGN` 和 `SECRET`。整理系统盘根目录（如 `C:\`）时需显式传入 `--allow-system-drive`，运行状态会安全隔离写入 `%LOCALAPPDATA%` 而非污染系统盘根目录。
-
-将他人的目录标成 `FOREIGN` 后，扫描和整理会跳过整棵子树。目录树按需展开时默认每页加载 200 个子目录，每层最多检查 50,000 个条目。看到截断提示时，可直接选取更小的子目录重新扫描。
+`--round-two` 导出全部去向任务，`--need-ai` 仅筛疑难项。扫描树也可导出带冲突和命名样例的问题，导入回答只更新树上的草稿。按需展开时每页默认加载 200 个子目录，每层最多检查 50,000 个条目。遇到截断提示，可改扫较小的子目录。
 
 回答时用 `mode` 区分保留（`keep`）、移动到已有目录（`move` 和 `target`）、建议新建分类（`new` 和 `newName`）和暂缓（`uncertain`）。仅填写类别和标签不会产生移动或新建建议。
 
@@ -151,28 +204,26 @@ tidy-file-tree verify score "D:\ToSort\_organize\decisions.json" sample.json
 
 ```powershell
 tidy-file-tree apply "D:\Sort" --actions actions.tsv --allow-cross-drive --destination-root "E:\Archive" --dry-run --receipt cross.json
+```
+
+核对跨卷预演并确认后，再单独执行下面的命令。
+
+```powershell
 tidy-file-tree apply "D:\Sort" --actions actions.tsv --allow-cross-drive --destination-root "E:\Archive" --receipt cross.json
 ```
 
-也可使用 `scripts/apply.ps1` 的 `-AllowCrossDrive -DestinationRoot`。工具先验证暂存副本，再发布目标并核对原件。重解析点、硬链接、备用数据流、扩展属性或权限不匹配会停止；目标同名对象会拦截。
-
-### 限制与安全说明
-
-- 文件名与目录结构是主要证据；不分析照片画面或音视频内容。
-- 删除不是独立动作；凭据标记、保护区、链接和重解析点会阻止相关操作。
-- 日志不是备份。对象被外部修改或状态无法证明时，需要人工核对。
-- Windows PowerShell 5.1/7 已做集成测试；macOS/Linux 尚未实机验证。
-- 大目录扫描可能较慢；工具标记损坏或不完整文件但不修复。
-- 故障测试覆盖进程中断和模拟写入失败，未验证真实断电或硬件损坏。
+也可使用 `scripts/apply.ps1` 的 `-AllowCrossDrive -DestinationRoot`。工具先验证暂存副本，再发布目标并核对原件。遇到重解析点、硬链接、备用数据流、扩展属性、权限不匹配或目标重名时，工具会停止移动。
 
 </details>
 
 ## 测试与反馈
 
-运行测试：`python -B -m unittest discover -s tests -v`。分类样本见 [baseline](cases/baseline.json)。
+用 `python -B -m unittest discover -s tests -v` 运行测试。分类样本见 [baseline](cases/baseline.json)。
 
-反馈前请查看 [反馈指南](FEEDBACK.md)。脱敏摘要在本地生成，不会联网或上传；是否提交由你手动决定。
+反馈前请查看 [反馈指南](FEEDBACK.md)。脱敏摘要在本地生成，不会联网或上传。你可以自行决定提交哪些信息。
 
 ## License
 
-[MIT](LICENSE)
+本项目采用 [MIT-NC 非商业许可](LICENSE)。允许非商业使用、修改和分发，须保留版权及许可声明。商业使用须事先取得版权所有者的书面许可。
+
+版权所有 © 2026 yeye45。

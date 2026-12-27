@@ -1230,8 +1230,11 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
             if self.path in (page_path + 'workbench', page_path + 'workbench?lang=en', page_path + 'workbench?lang=zh-CN'):
                 try:
                     board = board_for_root(journal, probe=probe)
-                    board['pendingFeedback'] = sum(item['status'] == 'pending'
-                                                   for item in plan_feedback.inbox(journal, board))
+                    pending_groups = set()
+                    requests = plan_feedback.inbox(journal, board, pending_groups=pending_groups)
+                    board['pendingFeedback'] = sum(item['status'] == 'pending' for item in requests)
+                    board['pendingGroups'] = sorted(pending_groups)
+                    board['manualPreview'] = is_system_root(root)
                     board['rootPreferences'] = plan_preferences.load(journal)
                     locale = self.path.split('?lang=')[-1] if '?' in self.path else lang
                     body = render_html(root, board, lang=locale, live=True).encode('utf-8')

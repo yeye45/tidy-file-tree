@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="An open-source file organizer. Review group assignments on a visual board and preview file moves before applying them.">
+  <meta name="description" content="A file organizer for non-commercial use. Review group assignments on a visual board and preview file moves before applying them.">
   <title>TidyFileTree · File Review Board</title>
   <link rel="icon" type="image/png" sizes="64x64" href="assets/favicon.png">
   <link rel="alternate" hreflang="zh-CN" href="index.html">
@@ -67,12 +67,12 @@ python -m pip install .</code></pre>
         </article>
         <article class="guide" id="demo">
           <h3>Open the review board</h3>
-          <p>Run these commands from the checkout to try assigning groups.</p>
+          <p>Run these commands from the checkout to create a fictional sample in your home directory. It has no AI answers yet. Open “Review and edit destinations” to try editing a draft.</p>
           <div class="terminal">
             <div class="terminal-header"><span>PowerShell</span><button type="button" class="copy" hidden
               data-copied="Copied" data-selected="Commands selected. Press Ctrl+C or ⌘C.">Copy</button></div>
             <pre><code>$demoName = "tidy-file-tree-demo-" + [guid]::NewGuid()
-$demo = New-Item -ItemType Directory -Path $demoName
+$demo = New-Item -ItemType Directory -Path (Join-Path $HOME $demoName)
 python tests/make_fixture.py $demo.FullName
 tidy-file-tree ui (Join-Path $demo.FullName "root") --lang en --open</code></pre>
             <span class="copy-status" role="status"></span>
@@ -83,7 +83,7 @@ tidy-file-tree ui (Join-Path $demo.FullName "root") --lang en --open</code></pre
   </main>
 
   <footer class="wrap footer">
-    <span>TidyFileTree · MIT</span>
+    <span>TidyFileTree · <a href="https://github.com/yeye45/tidy-file-tree/blob/main/LICENSE">MIT-NC</a></span>
     <div class="footer-links">
       <a href="https://github.com/yeye45/tidy-file-tree/blob/main/README.en.md">Project README</a>
       <a href="https://github.com/yeye45/tidy-file-tree/issues">Report an issue</a>

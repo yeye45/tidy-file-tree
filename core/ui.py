@@ -21,7 +21,7 @@ import rules
 from safety import assert_no_links, block_kind, key, nested_policy_verdict, read_path_check, within
 
 TEMPLATE = Path(__file__).with_name('wire_ui.html')
-PLAN_MODULES = ('plan_view', 'plan_edit', 'plan_sample', 'plan_risks')
+PLAN_MODULES = ('plan_view', 'plan_edit', 'plan_sample', 'plan_risks', 'plan_list')
 ENGLISH_MESSAGES = Path(__file__).with_name('wire_ui.en.json')
 TIERS = ('direct', 'verify', 'full')
 
@@ -594,13 +594,14 @@ def board_for_root(journal, *, probe=None, decisions_path=None, sizes=None):
     guard(root, root, protection, allow_root=True)
     decision_rules = decisions.new_decision_rules()
     rules.apply_to(rules.load_for_root(root, policy=policy), decisions_mod=decision_rules)
-    mapping, _ = decisions.load_policy_mapping(root)
+    mapping, setup = decisions.load_policy_mapping(root)
     if mapping:
         decisions.apply_policy_mapping(mapping, decision_rules=decision_rules)
     snapshot_path = Path(decisions_path) if decisions_path else journal.state_dir / 'decisions.json'
     snapshot = read_json(snapshot_path) if decisions_path or os.path.lexists(snapshot_path) else None
     board = build_board(root, probe_dir, snapshot, protection, decision_rules=decision_rules)
-    if sizes or (sizes is None and protection.allow_cache_cleanup):
+    board['spaceGoal'] = str(setup.get('goal') or '').startswith(('清理', '先腾空间'))
+    if sizes or (sizes is None and (protection.allow_cache_cleanup or board['spaceGoal'])):
         measure_groups(board, protection)
     return board
 

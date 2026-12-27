@@ -272,6 +272,63 @@ header:has(#saveState:not([hidden])){flex-wrap:wrap}
   .plan-heading,.plan-foot{padding-left:4px;padding-right:4px}
   .plan-side{gap:12px}.plan-actions{gap:5px}
 }
+.plan-wrap{padding-top:clamp(18px,3vw,34px)}
+.plan-context{color:var(--muted);font-weight:600;margin:0 0 12px}
+.plan-context span{margin:0 5px}
+.plan-hero{padding:clamp(17px,3vw,26px);background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 22%,var(--paper));border-radius:16px}
+.plan-hero h2{margin:7px 0;font-size:clamp(21px,2.4vw,28px);line-height:1.35;letter-spacing:-.02em}
+.plan-hero .plan-actions{margin:16px 0 8px}
+.plan-hero .plan-actions button{padding:10px 16px;font-weight:600;border-radius:9px}
+.plan-hero p{color:var(--ink);line-height:1.6}
+.plan-hero .step-copy{color:var(--muted);font-size:13px;margin-bottom:0}
+.plan-state{color:var(--accent)}
+.plan-result:not(:empty){margin-top:12px;color:var(--ok);font-weight:600}
+.plan-hero .plan-alert{color:var(--danger);padding:8px}
+.plan-box .plan-menu{margin-bottom:0}
+.plan-side .plan-choice{margin:12px 0 0}
+.plan-box h3{font-size:17px}
+.plan-box p{line-height:1.65}
+.plan-foot{justify-content:flex-end;padding:10px 0}
+.plan-foot #planRisks{margin-right:auto;padding:7px 10px}
+.simple-row{display:grid;grid-template-columns:1.15fr 1fr auto;gap:12px;align-items:center;border-top:1px solid var(--line);padding:13px 0}
+.simple-row small{display:block;font-size:12px}
+.simple-row>span{color:var(--accent)}
+.simple-row>span:before{content:"→ ";color:var(--muted)}
+.question-line{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;margin:5px 0}
+#overview .question-title{font-size:19px;color:var(--ink);margin:0;flex:1 1 180px}
+.question-line .ghost-btn{color:var(--accent)}
+#overviewBody .feedback-label textarea{min-height:64px}
+.feedback-banner,.info-note,#reviewStatus:not(:empty){padding:12px 16px;border-radius:10px;background:var(--tint);margin:4px 0 14px;line-height:1.65}
+.feedback-banner{color:var(--warn);background:var(--warn-bg)}
+#refreshPlan{margin:4px 0 4px 10px}
+#listNotice,#feedbackResult{color:var(--ok)}
+#itemError{color:var(--danger)}
+#itemNew{max-width:100%}
+#reviewPaths{overflow-wrap:anywhere}
+#reviewPaths .simple-row small{color:var(--muted)}
+#review details{padding:10px 0;border-top:1px solid var(--line)}
+#review summary{cursor:pointer;color:var(--accent);font-weight:600}
+#reviewExtras .plan-menu{gap:6px}
+.space-card{margin-bottom:18px}
+.space-card .plan-menu{margin-bottom:8px}
+.space-line{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 15px;align-items:center;padding:8px 0}
+.space-line b{font-variant-numeric:tabular-nums}
+.amount-track,.space-line small{grid-column:1/-1}
+.amount-track,.amount-track i{display:block;border-radius:8px;height:6px;background:var(--tint)}
+.amount-track i{background:var(--accent)}
+@media(max-width:740px){
+  #plan{scrollbar-gutter:auto}
+  .plan-wrap{padding:14px}
+  .plan-hero .plan-actions button{width:100%;padding:10px}
+  .plan-side{grid-row:1}
+  .simple-row{grid-template-columns:minmax(0,1fr) auto;gap:5px 10px}
+  .simple-row button,#reviewPaths .simple-row small{grid-column:2;grid-row:1/3}
+  .simple-row>span{grid-column:1}
+  #overviewBody .plan-menu :is(input,select){flex:1 1 140px}
+  .dialog-body{padding:10px 14px}
+  .dialog-actions{padding:10px}
+  .dialog-head h2{font-size:16px}
+}
 </style>
 </head>
 <body class="summary-mode">
@@ -339,15 +396,18 @@ header:has(#saveState:not([hidden])){flex-wrap:wrap}
     <p id="reviewStatus"></p>
     <p id="submitStatus" role="status" hidden></p>
     <div id="reviewConflicts" class="conflict-box" hidden></div>
+    <div id="reviewPaths"></div>
+    <details id="reviewList"><summary data-i18n="完整清单">完整清单</summary><pre id="reviewText"></pre></details>
+    <details id="reviewExtras"><summary data-i18n="高级选项与其他下载">高级选项与其他下载</summary>
     <div id="reviewCommands" class="cli-box" hidden>
       <div class="cli-box-head"><span data-i18n="后续终端命令">后续终端命令</span><span><button type="button" class="card-btn" id="copyPreviewCmd" data-i18n="复制预演命令">复制预演命令</button> <button type="button" class="card-btn" id="copyApplyCmd" data-i18n="复制执行命令">复制执行命令</button></span></div>
       <code id="previewCmdText"></code>
     </div>
-    <details id="reviewList"><summary data-i18n="完整清单">完整清单</summary><pre id="reviewText"></pre></details>
-    <section id="corrections"><h3 data-i18n="本地分类修正（可选）">本地分类修正（可选）</h3><p class="meta" data-i18n="可选：记录你改选的原因，仅保存在本地，不会上传也不会移动文件。">可选：记录你改选的原因，仅保存在本地，不会上传也不会移动文件。</p><div id="correctionRows"></div></section>
+    <div class="plan-menu"><button id="downloadReview" data-i18n="下载核对摘要 (.md)">下载核对摘要 (.md)</button><button id="downloadCorrections" data-i18n="下载分类修正 (.tsv)">下载分类修正 (.tsv)</button></div>
+    <section id="corrections"><h3 data-i18n="本地分类修正（可选）">本地分类修正（可选）</h3><p class="meta" data-i18n="可选：记录你改选的原因，仅保存在本地，不会上传也不会移动文件。">可选：记录你改选的原因，仅保存在本地，不会上传也不会移动文件。</p><div id="correctionRows"></div></section></details>
   </div>
   <div class="dialog-actions"><form method="dialog"><button data-i18n="关闭">关闭</button></form>
-    <button id="downloadReview" data-i18n="下载核对摘要 (.md)">下载核对摘要 (.md)</button><button id="downloadCorrections" data-i18n="下载分类修正 (.tsv)">下载分类修正 (.tsv)</button><button id="downloadActions" class="primary" data-i18n="下载动作表 (.tsv)">下载动作表 (.tsv)</button><button id="submitActions" type="button" class="primary" data-i18n="重试预演" hidden>重试预演</button></div>
+    <button id="downloadActions" class="primary" data-i18n="下载动作表 (.tsv)">下载动作表 (.tsv)</button><button id="submitActions" type="button" class="primary" data-i18n="重试预演" hidden>重试预演</button></div>
 </dialog>
 <dialog id="proposals" aria-labelledby="proposalsTitle">
   <div class="dialog-head"><h2 id="proposalsTitle" data-i18n="候选类别">候选类别</h2></div>
@@ -622,7 +682,7 @@ async function save() {
   } finally {
     if (!--pendingWrites) {
       $('reviewButton').disabled = false;
-      if ($('planReview')) $('planReview').disabled = !places.size;
+      if ($('planReview')) $('planReview').disabled = !plannedActions().length || !!currentConflicts.size;
     }
   }
 }
@@ -666,7 +726,7 @@ function guidanceLine(g) {
     pending:'等待 AI 核实去向',user:'需要你选择去向'};
   const status = g.keys.some(k => invalidatedPlaces.has(k) && !places.has(k)) ? 'stale' : g.status;
   if (Object.hasOwn(messages,status)) {
-    const note = status === 'conflict' ? '' : g.ai?.confirmation?.residualRisk || (status === 'user' && g.suggest.reason);
+    const note = status === 'conflict' ? '' : g.ai?.confirmation?.residualRisk || (status === 'user' && g.suggest.reason && !String(g.suggest.reason).startsWith('S1 ') && g.suggest.reason);
     return `<strong class="flag-${status}">${esc(t(messages[status]))}</strong>${note ? esc(t(note)) : ''}`;
   }
   const rec = g.suggest.target ? (g.suggest.target === KEEP ? null : label(g.suggest.target)) : g.suggest.label;
@@ -909,7 +969,7 @@ function adopt(list) {
   snapshot();
   for (const g of list) for (const k of g.keys) places.set(k,g.suggest.target);
   active = pointer = null;
-  selectionNotice = t('已将 {count} 组加入草稿，可撤销。文件未变动。',{count:list.length});
+  selectionNotice = t('已将 {count} 项加入草稿，可撤销。文件未变动。',{count:list.reduce((n,g)=>n+g.keys.length,0)});
   save(); refresh();
 }
 $('batch').onclick = () => adopt(batchCandidates());
@@ -1005,7 +1065,9 @@ function refresh() {
   $('batch').title = t('仅采用已核实且未手动安排的整组建议，包含保留原位。');
   const actionCount = moveCount + renameCount;
   const reviewLabel = LIVE ? ['查看预演', '查看预演（{count} 项）'] : ['导出计划', '导出计划 ({count})'];
-  $('reviewButton').textContent = t(reviewLabel[Number(actionCount > 0)], {count:actionCount});
+  $('reviewButton').textContent = DATA.manualPreview && actionCount
+    ? t('保存 {count} 项变动，交给 AI 预演',{count:actionCount})
+    : t(reviewLabel[Number(actionCount > 0)], {count:actionCount});
   if (inPlan()) {renderPlan(batch); return;}
   $('conflictPill').hidden = !currentConflicts.size;
   if (currentConflicts.size) $('conflictPill').textContent = t('存在 {count} 处路径冲突',{count:currentConflicts.size});
@@ -1499,13 +1561,19 @@ function showReview() {
   const sections = [
     [t('待移动'),r.actions.filter(action => action.row[0] === 'move').map(describe)],
     [t('待改名'),r.actions.filter(action => action.row[0] === 'rename').map(describe)],
-    [t('待连'),r.pending],[t('仅复核（缺少已确认来源）'),r.reviewOnly],[t('保持原位'),r.kept],
+    [t('未安排'),r.pending],[t('仅复核（缺少已确认来源）'),r.reviewOnly],[t('保持原位'),r.kept],
   ];
   $('reviewStatus').textContent = r.conflicts.size
     ? t('以下动作存在来源或落点冲突，请先取消冲突的安排。')
     : t(LIVE ? (exportRows.length ? '预演包含 {actions} 项。另有 {pending} 项未选去向，将留在原处。'
       : '请先在左侧选择要整理的项目，再在右侧点选目标文件夹。选好后点击「查看预演」。')
-      : '共 {actions} 项待执行，{pending} 项未确认将留在原处。下载动作表后，请先预演，再使用同一份预演清单执行。',{actions:r.actions.length,pending:r.pending.length});
+      : '草稿中有 {actions} 项变动，另有 {pending} 项未安排。请将下载的文件交给当前对话中的 AI 预演。核对预演并确认后才会执行。',{actions:r.actions.length,pending:r.pending.length});
+  if (!r.conflicts.size && !exportRows.length && !LIVE)
+    $('reviewStatus').textContent = t('草稿里没有移动或改名，无需下载方案。');
+  if (!r.conflicts.size && exportRows.length && DATA.manualPreview)
+    $('reviewStatus').textContent = t('系统盘需要回到对话请 AI 预演，核对后再确认执行。');
+  if (DATA.pendingFeedback || offlineFeedback)
+    $('reviewStatus').textContent += ' ' + t('注意，当前草稿还没有应用新反馈。');
   $('reviewConflicts').hidden = !r.conflicts.size;
   if (r.conflicts.size) {
     $('reviewConflicts').innerHTML = `<strong>${esc(t('冲突路径（{count}）',{count:r.conflicts.size}))}</strong><ul>${[...r.conflicts.values()].map(p => `<li>${esc(p)}</li>`).join('')}</ul>`;
@@ -1517,7 +1585,24 @@ function showReview() {
   $('copyPreviewCmd').onclick = () => copyText(previewCmd, $('copyPreviewCmd'), '复制预演命令');
   $('copyApplyCmd').onclick = () => copyText(applyCmd, $('copyApplyCmd'), '复制执行命令');
   $('reviewText').textContent = sections.map(([name,items]) => `## ${name} (${items.length})\n${items.join('\n') || t('（无）')}`).join('\n\n');
-  $('reviewList').open = unitKeys.size <= 20;
+  $('reviewList').open = false;
+  const rows = $('reviewPaths');
+  const relative = path => {
+    const base = DATA.root.endsWith(rootSep) ? DATA.root : DATA.root + rootSep;
+    return path.startsWith(base) ? path.slice(base.length) : path;
+  };
+  function showPaths(pos) {
+    const page = pageSlice(r.actions,pos,8);
+    rows.innerHTML = page.rows.map(({row,target})=>`<div class="simple-row">
+      <strong title="${esc(row[1])}">${esc(relative(row[1]))}</strong>
+      <span title="${esc(target)}">${esc(relative(target))}</span>
+      <small>${t(row[0]==='move'?'移入文件夹':'改名')}</small></div>`).join('') + page.nav;
+    if (page.nav) rows.querySelectorAll('button').forEach(b=>b.onclick=()=>showPaths(Number(b.dataset.page)));
+    rows.parentElement.scrollTop = 0;
+  }
+  showPaths(0);
+  $('reviewExtras').open = false;
+  $('downloadActions').textContent = t(LIVE?'另存草稿文件':'下载方案，交给 AI 预演');
   $('downloadActions').disabled = !exportRows.length;
   const changed = [];
   for (const g of groups) {
@@ -1565,7 +1650,7 @@ async function submitPreview() {
   button.hidden = true;
   button.disabled = true;
   status.hidden = false;
-  status.textContent = t('正在生成预演，文件保持原位。');
+  status.textContent = t(DATA.manualPreview?'正在保存草稿，文件保持原位。':'正在生成预演，文件保持原位。');
   try {
     const response = await fetch(`workbench-actions?lang=${language}`, {
       method: 'POST',
@@ -1574,7 +1659,10 @@ async function submitPreview() {
     });
     if (!response.ok) throw new Error('Could not save the draft');
     const result = await response.json();
-    if (/^preview\/[a-f0-9]{24}$/.test(result.preview) && $('review').open) {
+    if (DATA.manualPreview) {
+      retry = false;
+      status.textContent = t('草稿已保存。请回到当前对话，让 AI 预演这份系统盘方案。');
+    } else if (/^preview\/[a-f0-9]{24}$/.test(result.preview) && $('review').open) {
       retry = false;
       window.location.assign(result.preview);
     } else {

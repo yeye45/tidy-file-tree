@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="TidyFileTree 是按目录结构整理文件的开源工具。在工作台确认去向，预演后再移动文件。">
+  <meta name="description" content="TidyFileTree 是按目录结构整理文件的非商业用途工具。在工作台确认去向，预演后再移动文件。">
   <title>TidyFileTree · 文件整理工作台</title>
   <link rel="icon" type="image/png" sizes="64x64" href="assets/favicon.png">
   <link rel="alternate" hreflang="en" href="en.html">
@@ -67,12 +67,12 @@ python -m pip install .</code></pre>
         </article>
         <article class="guide" id="demo">
           <h3>打开演示工作台</h3>
-          <p>在项目目录运行以下命令，练习连线并查看复核清单。</p>
+          <p>在项目目录运行以下命令，在用户主目录下创建虚构样本。样本没有预填 AI 判断，可先打开「查看和修改去向」练习编辑草稿。</p>
           <div class="terminal">
             <div class="terminal-header"><span>PowerShell</span><button type="button" class="copy" hidden
               data-copied="已复制" data-selected="命令已选中，请按 Ctrl+C 或 ⌘C。">复制</button></div>
             <pre><code>$demoName = "tidy-file-tree-demo-" + [guid]::NewGuid()
-$demo = New-Item -ItemType Directory -Path $demoName
+$demo = New-Item -ItemType Directory -Path (Join-Path $HOME $demoName)
 python tests/make_fixture.py $demo.FullName
 tidy-file-tree ui (Join-Path $demo.FullName "root") --open</code></pre>
             <span class="copy-status" role="status"></span>
@@ -83,7 +83,7 @@ tidy-file-tree ui (Join-Path $demo.FullName "root") --open</code></pre>
   </main>
 
   <footer class="wrap footer">
-    <span>TidyFileTree · MIT</span>
+    <span>TidyFileTree · <a href="https://github.com/yeye45/tidy-file-tree/blob/main/LICENSE">MIT-NC</a></span>
     <div class="footer-links">
       <a href="https://github.com/yeye45/tidy-file-tree#readme">项目说明</a>
       <a href="https://github.com/yeye45/tidy-file-tree/issues">反馈问题</a>

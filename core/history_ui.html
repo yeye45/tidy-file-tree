@@ -24,7 +24,7 @@ header p{color:var(--muted);margin:2px 0 0;font-size:12px;overflow-wrap:anywhere
 main{max-width:1120px;margin:auto;padding:16px 20px 46px}
 .summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:0 0 14px}
 .summary>div,.filters,.operation,.dest-group,.flow-card,.batch-panel,.compact-table-wrap{background:var(--paper);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow)}
-.summary>div{padding:10px 14px;display:flex;align-items:baseline;justify-content:space-between;gap:10px;transition:border-color .15s,background-color .15s}
+.summary>div{padding:12px 14px;display:flex;align-items:baseline;justify-content:space-between;gap:10px;transition:border-color .15s,background-color .15s;background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 20%,var(--line))}
 .summary>div.clickable{cursor:pointer}
 .summary>div.clickable:hover{border-color:var(--accent)}
 .summary>div.active-stat{border-color:var(--accent);background:var(--accent-soft)}
@@ -33,8 +33,12 @@ main{max-width:1120px;margin:auto;padding:16px 20px 46px}
 .summary .tone-good dd{color:var(--good)}
 .summary .tone-warn dd{color:var(--warn)}
 .summary .tone-danger dd{color:var(--danger)}
-.history-brief{margin:0 0 14px;padding:11px 14px;border:1px solid var(--line);border-radius:10px;background:var(--paper);box-shadow:var(--shadow);font-size:13px;line-height:1.55}
+.history-brief{margin:0 0 14px;padding:14px 16px;border:1px solid color-mix(in srgb,var(--accent) 25%,var(--line));border-radius:12px;background:var(--accent-soft);box-shadow:var(--shadow);font-size:13px;line-height:1.55}
 .history-brief strong{font-weight:700}.history-brief ul{margin:6px 0 0;padding-left:20px}.history-brief li{overflow-wrap:anywhere}.history-brief button{border:0;background:none;color:var(--accent);padding:0;cursor:pointer;text-align:left;font:inherit;text-decoration:underline}
+.history-brief-title{font-size:15px}.history-scope{display:block;margin-top:3px;color:var(--muted);font-size:12px}
+.undo-guide{margin-top:11px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--paper)}
+.undo-guide p{margin:3px 0 0;color:var(--muted)}
+.undo-guide strong{color:var(--ink)}
 .batch-panel{margin:0 0 14px;padding:11px 14px}
 .batch-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;margin-bottom:8px}
 .batch-panel-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -54,6 +58,9 @@ main{max-width:1120px;margin:auto;padding:16px 20px 46px}
 .undo-drawer code{font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere;color:var(--ink);flex:1;min-width:220px}
 .undo-toggle-btn{font-size:12px;padding:4px 10px;color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,var(--line));background:var(--accent-soft)}
 .undo-toggle-btn:hover{background:var(--accent);color:var(--paper)}
+#undoDrawerBtn{color:#fff;background:#1746a2;border-color:#1746a2;font-weight:650;padding:6px 11px}
+#undoDrawerBtn:hover,#copyCmd:hover{background:#12377f;border-color:#12377f}
+#copyCmd{color:#fff;background:#1746a2;border-color:#1746a2;font-weight:650}
 .flow-card{margin:0 0 14px;padding:11px 15px}
 .flow-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
 .flow-head h2{margin:0;font-size:13px;font-weight:650;color:var(--muted)}
@@ -226,7 +233,7 @@ footer{margin-top:18px;font-size:12px}
 .exp-tip{font-size:11.5px;color:var(--muted);line-height:1.45;background:var(--soft);border-radius:7px;padding:7px 9px}
 @media(max-width:980px){.exp-body{grid-template-columns:190px minmax(0,1fr);max-height:none}.exp-inspector{grid-column:1 / -1;border-left:0;border-top:1px solid var(--line)}}
 @media(max-width:740px){.filters,.filters.preview{grid-template-columns:minmax(0,1fr)}.exp-body{grid-template-columns:minmax(0,1fr)}.exp-tree{border-right:0;border-bottom:1px solid var(--line);max-height:180px}}
-@media(max-width:630px){.summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:630px){.summary{grid-template-columns:repeat(2,minmax(0,1fr))}.summary>div{padding:10px}.history-brief{padding:12px}}
 @media(max-width:480px){.route{grid-template-columns:minmax(0,1fr);gap:3px}.route .arrow{transform:rotate(90deg);width:20px;justify-self:center}}
 </style>
 </head>
@@ -362,10 +369,10 @@ const labels = {
   onlyIssueBatches:['只看异常批次 ({count})','Issues only ({count})'],
   showAllBatches:['显示全部批次','Show all batches'],
   hits:['命中 {count}','{count} hits'],
-  undoBatchBtn:['撤销此批次…','Undo this batch…'], undoBatchHide:['收起撤销命令','Hide undo command'],
-  copyUndo:['复制撤销预演命令','Copy undo preview cmd'],
-  copySingleUndo:['预演撤销此操作','Preview undo for this operation'],
-  copyParentUndo:['预演撤销父目录操作','Preview undo for the parent folder operation'], copied:['已复制','Copied'],
+  undoBatchBtn:['显示批次撤销预演命令','Show batch undo preview command'], undoBatchHide:['收起撤销预演命令','Hide undo preview command'],
+  copyUndo:['复制撤销预演命令（仅预演）','Copy undo preview command (dry run)'],
+  copySingleUndo:['复制此操作的撤销预演命令','Copy undo preview command for this action'],
+  copyParentUndo:['复制父目录操作的撤销预演命令','Copy undo preview command for parent action'], copied:['已复制','Copied'],
   stepDetails:['步骤详情','Step details'],
   undoneBy:['已被 #{seq} 撤销','Undone by #{seq}'],
   expandAllGroups:['展开全部分组','Expand all groups'], collapseAllGroups:['收起全部分组','Collapse all groups'],
@@ -381,16 +388,18 @@ const labels = {
   previewNextConfirm:['先核对每一项的来源和预计落点。都正确的话，回到当前整理对话说「确认执行这份预演」。','Check each source and expected destination. If they are correct, return to the current conversation and say “Confirm this preview.”'],
   previewNextBlocked:['先查看下方的拦截原因，修正后重新预演。','Check the blocked actions below, correct them, then preview again.'],
   previewNextEmpty:['这份预演没有需要执行的操作。','This preview has no actions to apply.'],
-  previewBackBoard:['返回连线工作台','Back to the review board'],
+  previewBackBoard:['返回整理方案','Back to the review board'],
   previewSearch:['筛选预演动作','Filter preview actions'], previewHint:['输入路径或编号（如 #3）','Path or action number (e.g. #3)'],
   previewResult:['共 {count} 项待执行动作','{count} planned actions'],
   eligibleResult:['{count} 项通过预检，但因上方存在拦截项，整批不会执行','{count} passed preflight, but the whole batch is blocked'],
   previewEmpty:['没有通过预检的待执行动作。','No actions passed preflight.'],
-  batches:['执行批次','Batches'], done:['已完成','Completed'], pending:['未完成','Open'],
+  batches:['执行批次','Batches'], journalRuns:['日志批次','Journal runs'], journalDone:['已完成记录','Completed records'], journalPending:['未完成记录','Open records'], journalOther:['其他记录','Other records'], done:['已完成','Completed'], pending:['未完成','Open'],
   aborted:['已取消','Cancelled'], failed:['失败','Failed'], other:['其他记录','Other record'],
   otherStates:['其他状态','Other states'], mirror:['本机备份镜像缺失或与主日志不一致，当前展示主日志内容；建议在任务结束后重新生成并核对。','Local backup mirror is missing or differs from the primary journal. Showing the primary journal; regenerate and verify once the task completes.'],
   hidden:['已隐藏 {count} 项受保护或无法核验跨卷保护状态的操作。','{count} operations hidden due to protection rules or unverified cross-volume protection.'],
-  briefTitle:['执行摘要','Execution summary'], briefEmpty:['暂无移动或改名操作。','No move or rename operations recorded.'],
+  briefTitle:['本日志记录的整理结果','Results recorded in this journal'], briefScope:['这里仅统计当前日志，其他目录的进度请查看概览。','This summary covers actions in the current journal; it does not mean the whole disk has been organized.'],
+  undoGuideTitle:['想撤销这些整理？','Want to undo these changes?'], undoGuideText:['回到整理对话，请 AI 先预演撤销。检查预演中的文件和目标位置后，再明确确认执行。本页仅提供日志和预演命令。','Return to the organizing conversation and ask the AI to preview the undo first. Check the files and destinations in that preview, then explicitly confirm. This page only shows the journal and preview commands.'],
+  briefEmpty:['暂无移动或改名操作。','No move or rename operations recorded.'],
   briefNoChanges:['没有已完成的移动、改名、撤回或重做操作。','No completed move, rename, undo, or redo operations.'],
   briefMoves:['成功移动 {count} 项操作','{count} successful move operations'], briefRenames:['成功改名 {count} 项操作','{count} successful rename operations'],
   briefUndos:['成功撤回 {count} 项操作','{count} successful undo operations'], briefRedos:['成功重做 {count} 项操作','{count} successful redo operations'], briefIssues:['失败或待核对 {count} 项操作','{count} failed or unresolved operations'],
@@ -581,7 +590,9 @@ const issueBatchCount = batches.filter(r => batchStats.get(r).hasIssue).length;
 selectedBatch = batches[0] || '';
 function renderHistoryBrief() {
   const host = $('historyBrief');
-  if (!data.operations.length) { host.innerHTML = `<strong>${esc(t('briefTitle'))}</strong><div>${esc(t('briefEmpty'))}</div>`; return; }
+  const guide = `<aside class="undo-guide"><strong>${esc(t('undoGuideTitle'))}</strong><p>${esc(t('undoGuideText'))}</p></aside>`;
+  const heading = `<strong class="history-brief-title">${esc(t('briefTitle'))}</strong><span class="history-scope">${esc(t('briefScope'))}</span>`;
+  if (!data.operations.length) { host.innerHTML = `${heading}<div>${esc(t('briefEmpty'))}</div>`; return; }
   const counts = {move:0, rename:0, undo:0, redo:0, issues:0};
   const destinations = new Map();
   for (const op of data.operations) {
@@ -602,7 +613,7 @@ function renderHistoryBrief() {
   const ranked = [...destinations.entries()].sort((a,b) => b[1].count-a[1].count || a[0].localeCompare(b[0])).slice(0,4);
   const hiddenDestinations = Math.max(0, destinations.size-ranked.length);
   const destinationHtml = ranked.length ? `<li>${esc(t('briefDest'))} ${ranked.map(([path, item]) => `${esc(path)} (${item.count}) <button type="button" data-brief-seq="${item.seq}">${esc(t('briefRecord',{seq:item.seq}))}</button>`).join(' · ')}${hiddenDestinations ? ` · ${esc(t('briefMore',{count:hiddenDestinations}))}` : ''}</li>` : '';
-  host.innerHTML = `<strong>${esc(t('briefTitle'))}</strong><ul>${lines.map(line=>`<li>${esc(line)}</li>`).join('')}${destinationHtml}</ul>`;
+  host.innerHTML = `${heading}<ul>${lines.map(line=>`<li>${esc(line)}</li>`).join('')}${destinationHtml}</ul>${guide}`;
 }
 function summaryParent(path) {
   const value = String(path || '').replace(/[\\/]+$/, '');
@@ -987,10 +998,10 @@ function applyLanguage(next) {
         ...(uniqueParents.size ? [['newDirs', uniqueParents.size, '', '']] : []),
       ]
     : [
-        ['batches', batches.length, '', 'all'],
-        ['done', totals.done, 'tone-good', 'done'],
-        ['pending', totals.pending, totals.pending ? 'tone-warn' : '', 'pending'],
-        ['otherStates', totals.otherStates, totals.otherStates ? 'tone-warn' : '', 'other'],
+        ['journalRuns', batches.length, '', 'all'],
+        ['journalDone', totals.done, 'tone-good', 'done'],
+        ['journalPending', totals.pending, totals.pending ? 'tone-warn' : '', 'pending'],
+        ['journalOther', totals.otherStates, totals.otherStates ? 'tone-warn' : '', 'other'],
       ];
   $('summary').innerHTML = summaryCards.map(([key,value,tone,filterKey]) =>
     `<div class="${tone}${filterKey ? ' clickable' : ''}"${filterKey ? ` data-stat-filter="${filterKey}"` : ''}><dt>${t(key)}</dt><dd>${value}</dd></div>`
@@ -1001,10 +1012,10 @@ function applyLanguage(next) {
   $('hidden').hidden = !data.hidden;
   $('snapshot').textContent = t(preview ? 'previewSnapshot' : 'snapshot',{time:time(data.captured)});
   if (preview) {
+    $('previewInstructions').hidden = false;
+    $('previewNext').textContent = t(data.blocked.length ? 'previewNextBlocked' :
+      data.operations.length ? 'previewNextConfirm' : 'previewNextEmpty');
     if (/\/preview\/[a-f0-9]{24}$/.test(location.pathname)) {
-      $('previewInstructions').hidden = false;
-      $('previewNext').textContent = t(data.blocked.length ? 'previewNextBlocked' :
-        data.operations.length ? 'previewNextConfirm' : 'previewNextEmpty');
       $('previewBoard').href = '../workbench?lang=' + lang;
       $('previewBoard').textContent = t('previewBackBoard');
       $('previewBoard').hidden = false;

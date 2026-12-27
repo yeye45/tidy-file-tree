@@ -165,6 +165,15 @@ class TwoRoundSkill(unittest.TestCase):
         self.assertIsNone(group['sizeBytes'])
         self.assertTrue(group['sizePartial'])
 
+    def test_space_summary_follows_goal_without_changing_permissions(self):
+        self.node('Project')
+        for goal, enabled in [('整理归类', False), ('清理腾空间', True), ('先腾空间，再整理归类', True)]:
+            self.save(self.state / 'policy.json', dict(setup=dict(goal=goal), allow_cache_cleanup=False))
+            board = self.board()
+            self.assertEqual(board['spaceGoal'], enabled)
+            self.assertEqual(bool(board.get('sizeReport')), enabled)
+            self.assertFalse(executor.Journal(self.root).protection().allow_cache_cleanup)
+
     def test_space_advice_never_becomes_an_action(self):
         self.node('Project')
         q, = json.loads(self.cli('--round-two'))['questions']

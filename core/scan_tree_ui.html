@@ -142,9 +142,44 @@ header.topbar h1{font-size:18px;letter-spacing:-.01em}
   .node{min-height:0}
   .details dl div{grid-template-columns:minmax(0,1fr);gap:2px}
 }
+.views{display:flex;gap:3px;padding:3px;background:var(--tint);border-radius:10px;flex-wrap:wrap}
+.views button{border-color:transparent;background:none;font-weight:600;color:var(--muted)}
+.views button[aria-pressed=true]{color:var(--blue);background:var(--surface);box-shadow:var(--shadow)}
+#scan-help{padding:14px 16px;margin:14px 14px 0;background:var(--selected);border-radius:10px;color:var(--ink);line-height:1.7;font-size:13px}
+#no-matches{padding:24px}
+body:not([data-view=tree]) :is(.wires,.canvas-hint,#canvas-zoom){display:none}
+body:not([data-view=tree]) .viewport{overflow:auto;cursor:default;touch-action:auto;background:var(--bg)}
+body:not([data-view=tree]) .board-stage{position:static;transform:none!important;will-change:auto}
+body:not([data-view=tree]) .board{width:100%!important;padding:16px}
+body:not([data-view=tree]) .tree li{display:block;min-width:0}
+body:not([data-view=tree]) .tree ul{grid-template-columns:minmax(0,1fr);margin:6px 0 0 12px;padding-left:12px;border-left:1px solid var(--wire)}
+body:not([data-view=tree]) .node-wrap{width:100%}
+body:not([data-view=tree]) .node{grid-template-columns:minmax(0,1fr) auto;padding:11px 42px 11px 14px;align-items:center;gap:5px 18px}
+body:not([data-view=tree]) .node-name{font-size:14px}
+body:not([data-view=tree]) .type{font-size:13px}
+body:not([data-view=tree]) .type [data-size]{font-variant-numeric:tabular-nums;color:var(--ink)}
+body:not([data-view=tree]) .collapse-btn{right:8px;width:25px;height:25px;font-size:15px}
+body:not([data-view=tree]) .collapsed-count{right:-4px;top:-4px}
+body:not([data-view=tree]) :is(.branch-load-more-btn,.branch-more-btn){width:100%;padding:9px}
+body[data-view=space] .node:has([data-size]:not(:empty))::after{content:"";grid-column:1/-1;height:6px;border-radius:8px;background:linear-gradient(to right,var(--blue) var(--share,0%),var(--tint) var(--share,0%))}
+@media(max-width:959px){
+  .canvas-pane{display:block}
+  .viewport{height:50dvh}
+  .controls,.brand-group>div,.node-wrap,#tree-search,.inspector{min-width:0;max-width:100%}
+  .controls{width:100%}
+  #tree-search{flex:1;min-width:120px}
+  .inspector{overflow-wrap:anywhere}
+}
+@media(max-width:760px){
+  body:not([data-view=tree]) .node{grid-template-columns:minmax(0,1fr);padding:9px 38px 9px 10px}
+  body:not([data-view=tree]) .board{padding:10px}
+  body:not([data-view=tree]) .tree ul{margin-left:3px;padding-left:6px}
+  .views button{padding:6px 8px}
+}
+@media(max-width:620px){#canvas-zoom{display:none}}
 </style>
 </head>
-<body>
+<body data-view="list">
 <header class="topbar">
   <div class="brand-group"><span class="folder" aria-hidden="true"></span><div><h1 id="title"></h1><p class="root-path" id="root"></p></div></div>
   <div class="top-actions">
@@ -155,6 +190,9 @@ header.topbar h1{font-size:18px;letter-spacing:-.01em}
   </div>
 </header>
 <div class="subbar">
+  <div class="views" id="views">
+    <button data-view="list"></button><button data-view="tree"></button><button data-view="space"></button>
+  </div>
   <div class="summary" role="status"><span class="pulse" id="scan-pulse" hidden></span><span id="summary"></span></div>
   <div class="controls">
     <div class="pills" id="status-pills">
@@ -172,7 +210,7 @@ header.topbar h1{font-size:18px;letter-spacing:-.01em}
     </span>
     <button type="button" id="size-order"></button>
     <button type="button" id="expand-all"></button>
-    <div class="zoom-group">
+    <div class="zoom-group" id="canvas-zoom">
       <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
       <button type="button" id="zoom-label" class="zoom-label" title="Reset 100%">100%</button>
       <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
@@ -186,10 +224,12 @@ header.topbar h1{font-size:18px;letter-spacing:-.01em}
       <div class="board-stage" id="board-stage">
         <div class="board" id="board"><svg class="wires" id="wires" aria-hidden="true"></svg><ul class="tree" id="tree"></ul></div>
       </div>
+      <p class="muted" id="no-matches" hidden></p>
       <div class="canvas-hint" id="canvas-hint"></div>
     </div>
   </section>
   <aside class="inspector">
+    <div id="scan-help"></div>
     <section class="details" id="details" aria-live="polite"></section>
     <div class="draft-tools" id="draft-tools" hidden>
       <label id="draft-label" for="draft-node" hidden></label><select id="draft-node" hidden></select>
@@ -214,7 +254,11 @@ try {
   if (savedTheme === 'light' || savedTheme === 'dark') document.documentElement.dataset.theme = savedTheme;
 } catch (_) {}
 const labels = {
-  title:['目录判断树','Directory assessment tree'], restart:['重新扫描','Scan again'], stop:['停止扫描','Stop scan'],
+  list:['目录列表','Folder list'], tree:['目录关系图','Directory assessment tree'], space:['空间占用','Space usage'],
+  help:['这里是只读扫描结果。类型来自初步识别，整理去向还需 AI 核实。选择文件夹查看详情。','This read-only scan shows preliminary types. AI still needs to verify destinations. Select a folder for details.'],
+  spaceHelp:['横条按已扫描大小与上级目录对比。上级已包含子目录，请勿相加。≥ 为部分统计，— 为未知。','Bars compare measured sizes to their parent. Parent totals already include children. ≥ means partial, — means unknown.'],
+  noMatches:['未找到符合条件的文件夹。','No matching folders.'],
+  title:['浏览文件夹','Browse folders'], restart:['重新扫描','Scan again'], stop:['停止扫描','Stop scan'],
   scan:['正在扫描','Scanning'], done:['扫描完成','Scan complete'], incomplete:['扫描完成（已达上限）','Scan complete (scope limit reached)'],
   connection:['扫描连接中断','Scan connection interrupted'], stopped:['无法读取整理范围或保护配置','Unable to read the scan scope or its protection settings'],
   paused:['已停止扫描','Scan stopped'],
@@ -234,15 +278,15 @@ const labels = {
   loadedCountValue:['{loaded} 个（剩余 {remaining} 个）','{loaded} ({remaining} remaining)'],
   loadedCountUnknown:['{loaded} 个（尚有更多）','{loaded} (more available)'],
   loadedCountTruncated:['{loaded} 个（已达上限截断）','{loaded} (truncated at limit)'],
-  filterAll:['全部 {n}','All {n}'], filterReview:['待复核 {n}','Needs review {n}'], filterJudged:['已判断 {n}','Assessed {n}'],
-  filterSkipped:['受保护 {n}','Protected {n}'], filterDrafts:['有草稿 {n}','Drafts {n}'],
+  filterAll:['全部 {n}','All {n}'], filterReview:['待复核 {n}','Needs review {n}'], filterJudged:['初步识别 {n}','Preliminary {n}'],
+  filterSkipped:['已跳过 {n}','Skipped {n}'], filterDrafts:['有草稿 {n}','Drafts {n}'],
   searchHint:['搜索目录名…','Search folders…'], expandAll:['全部展开','Expand all'], collapseDeep:['收起深层','Collapse deep'], zoomFit:['适应','Fit'],
   canvasHint:['滚轮自由缩放 · 左键拖拽任意平移 · 双击空白居中适应','Scroll to zoom · Drag anywhere to pan · Double-click to fit'],
   showAllRows:['显示全部 {count} 行','Show all {count} rows'],
   moreChildren:['展开其余 {count} 个已加载子目录','Show {count} more loaded subfolders'],
   dirCap:['已达单目录枚举上限，后续子目录未展开。','Per-folder enumeration limit reached; remaining subfolders were not listed.'],
   collapseNode:['收起子目录','Collapse children'], expandNode:['展开子目录','Expand children'],
-  queued:['待检查','Queued'], scanning:['扫描中','Scanning'], judged:['已判断','Assessed'], review:['待复核','Needs review'],
+  queued:['待检查','Queued'], scanning:['扫描中','Scanning'], judged:['初步识别','Preliminary'], review:['待复核','Needs review'],
   skipped:['受保护跳过','Protected · skipped'], unreadable:['无法读取','Unreadable'],
   type:['类型','Type'], candidate:['候选类型','Candidate type'], unknown:['未判定','Undetermined'],
   container:['容器目录','Folder container'], empty:['空目录','Empty folder'], runtime:['软件运行环境','Software runtime'],
@@ -298,6 +342,8 @@ const t = (key, values={}) => labels[key][Number(lang === 'en')].replace(/\{(\w+
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const badge = status => '<span class="badge '+status+'">'+t(status)+'</span>';
 const nodes = new Map();
+let view = 'list';
+const useCanvas = () => view==='tree' && matchMedia('(min-width:621px)').matches;
 let bySize = !!config.bySize, sizesDirty = false;
 function refreshSizes() {
   if (!sizesDirty) return;
@@ -318,12 +364,18 @@ function refreshSizes() {
     if (node.childIds.length < 2) continue;
     const ordered = [...node.childIds].sort((a,b)=>{
       const x = nodes.get(a), y = nodes.get(b);
-      return (bySize && (y.scannedBytes ?? -1) - (x.scannedBytes ?? -1)) || x.order - y.order;
+      return ((bySize || view==="space") && (y.scannedBytes ?? -1) - (x.scannedBytes ?? -1)) || x.order - y.order;
     });
     if (ordered.some((id,i)=>id!==node.childIds[i])) {
       node.childIds = ordered;
       for (const id of ordered) node.children.insertBefore(nodes.get(id).item,node.moreLi);
     }
+  }
+  if (view==='space') for (const node of nodes.values()) {
+    const parent = nodes.get(node.parent);
+    const total = parent ? parent.scannedBytes : node.scannedBytes;
+    const fraction = total && node.scannedBytes ? Math.min(1,node.scannedBytes/total) : 0;
+    node.button.style.setProperty('--share',(fraction*100)+'%');
   }
 }
 const inventories = new Map();
@@ -723,6 +775,7 @@ function applyTreeFilters() {
       }
     }
   }
+  $('no-matches').hidden = !activeFilter || directMatches.size>0;
   matchedIds = activeFilter ? [...directMatches] : [];
   if (matchCursor >= matchedIds.length) matchCursor = 0;
   $('match-nav').hidden = !activeFilter || !matchedIds.length;
@@ -919,7 +972,7 @@ function drawLines() {
   board.style.width = (70 + (maxLevel + 1) * 232 + maxLevel * 36) + 'px';
   const wiresSvg = $('wires');
   const edges = document.createDocumentFragment();
-  if (matchMedia('(min-width:621px)').matches) {
+  if (useCanvas()) {
     const boundary = board.getBoundingClientRect();
     const scale = zoom || 1;
     const selectedRoute = new Set();
@@ -976,10 +1029,30 @@ function render(immediate) {
   if (scanTimer) { clearTimeout(scanTimer); scanTimer = 0; }
   if (!frame) frame = requestAnimationFrame(drawLines);
 }
+function renderView() {
+  document.body.dataset.view = view;
+  for (const b of $('views').children) b.setAttribute('aria-pressed',String(b.dataset.view===view));
+  $('size-order').hidden = view==='space';
+  $('scan-help').textContent = t(view==='space'?'spaceHelp':'help');
+  sizesDirty = true;
+}
+$('views').onclick = event => {
+  const mode = event.target.closest('button')?.dataset.view;
+  if (!mode || mode===view) return;
+  view = mode;
+  renderView();
+  $('viewport').scrollTo(0,0);
+  render(true);
+  requestAnimationFrame(()=>{if (selected!=null && selected!==0) centerOnNode(selected);});
+};
 function applyChrome() {
   document.documentElement.lang = lang;
   $('lang-select').value = lang;
   $('title').textContent = t('title');
+  $('tree-search').setAttribute('aria-label',t('searchHint'));
+  $('no-matches').textContent = t('noMatches');
+  for (const button of $('views').children) button.textContent = t(button.dataset.view);
+  renderView();
   document.title = 'TidyFileTree · ' + t('title');
   $('rescan').textContent = t('restart');
   $('stop-scan').textContent = t('stop');
@@ -1123,7 +1196,7 @@ function fitZoom() {
 function centerOnNode(id) {
   const node = nodes.get(id);
   if (!node) return;
-  if (!matchMedia('(min-width:621px)').matches) {
+  if (!useCanvas()) {
     node.button.scrollIntoView({behavior:'smooth', block:'center', inline:'center'});
     return;
   }
@@ -1138,7 +1211,7 @@ $('zoom-out').addEventListener('click',() => setZoom(zoom / 1.18));
 $('zoom-label').addEventListener('click',() => { zoom = 1; panX = 12; panY = 12; applyCanvasTransform(); });
 $('zoom-fit').addEventListener('click',fitZoom);
 $('viewport').addEventListener('wheel', event => {
-  if (!matchMedia('(min-width:621px)').matches) return;
+  if (!useCanvas()) return;
   event.preventDefault();
   if (event.shiftKey && !event.ctrlKey && !event.metaKey) {
     panX -= event.deltaY || event.deltaX;
@@ -1152,7 +1225,7 @@ $('viewport').addEventListener('wheel', event => {
   setZoom(zoom * factor, mx, my);
 }, {passive: false});
 $('viewport').addEventListener('dblclick', event => {
-  if (event.target.closest('button')) return;
+  if (!useCanvas() || event.target.closest('button')) return;
   fitZoom();
 });
 function jumpMatch(delta) {
@@ -1224,7 +1297,7 @@ $('theme').addEventListener('click',() => {
 // Free infinite-canvas drag-to-pan (works anywhere on canvas, including dragging on cards > 5px)
 let pan = null;
 $('viewport').addEventListener('pointerdown',event => {
-  if (!matchMedia('(min-width:621px)').matches) return;
+  if (!useCanvas()) return;
   if (event.button !== 0 && event.button !== 1) return;
   if (event.button === 1) event.preventDefault();
   pan = {

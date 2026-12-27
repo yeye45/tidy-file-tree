@@ -5,114 +5,169 @@
 <p align="center"><a href="README.md">简体中文</a> | English</p>
 <p align="center">
   <a href="https://www.python.org/downloads/"><img alt="Python 3.9+" src="https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&amp;logoColor=white"></a>
-  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-green.svg"></a>
+  <a href="LICENSE"><img alt="MIT-NC License" src="https://img.shields.io/badge/License-MIT--NC-blue.svg"></a>
   <a href="https://github.com/yeye45/tidy-file-tree/actions/workflows/ci.yml"><img alt="GitHub Actions" src="https://img.shields.io/github/actions/workflow/status/yeye45/tidy-file-tree/ci.yml?label=actions"></a>
   <a href="https://yeye45.github.io/tidy-file-tree/en.html"><img alt="Docs" src="https://img.shields.io/badge/docs-online-blue"></a>
 </p>
 
-**Organize files by directory structure. Review the plan before moving anything.**
+**See what belongs together before deciding where it goes.**
 
-TidyFileTree is an open-source organizer for download folders, software collections, and media libraries. It gathers structural and naming clues to help you or an AI agent identify file groups, inventory units, and suggest destinations. Confirm assignments in a browser board, then review a preview receipt before applying moves or renames. The journal supports undo and recovery after interruption.
+TidyFileTree is a Skill for AI assistants, with a local CLI and a browser workspace. Ask your assistant to organize downloads, software collections, or media libraries. Review the proposed folders, change individual destinations, and leave unresolved items where they are. **Editing a draft or previewing it leaves your files in place.**
 
-[Project site](https://yeye45.github.io/tidy-file-tree/en.html) · [Quick start](#quick-start) · [Try sample data](#try-sample-data) · [Workflow guide](FLOW.md) · [Agent instructions](SKILL.md)
+[Quick start](#quick-start) · [Try the sample](#try-the-sample) · [Review a plan](#review-a-plan) · [Free up space](#free-up-space) · [CLI reference](#cli-reference) · [Website](https://yeye45.github.io/tidy-file-tree/en.html)
 
-[![TidyFileTree workflow: scan structure, review groups, preview actions, and apply changes](site/assets/readme-workflow-en.webp)](site/assets/readme-workflow-en.webp)
+![Example plan with four items ready for the draft and two model folders awaiting a decision](site/assets/readme-plan-en.png)
+
+In this example, you can add two handouts and two installers to your draft right away. An app might depend on the paths of the two model folders. Leave them in place until you know whether it is safe to merge them.
 
 ## Quick start
 
-### Load the Skill in your agent
+### Ask your assistant to organize a folder
 
-Load [SKILL.md](SKILL.md) with `FLOW.md` and `references/` alongside it. From a checkout, run `python tidy_file_tree.py`. With the wheel installed, run `tidy-file-tree skill-path` to locate the bundled Skill directory for your host. The host dispatches independent folder investigations, then reviews relationships and destinations across the entire scope. Installing the CLI does not start an agent.
+Load [SKILL.md](SKILL.md) in an AI assistant that supports Skills and local tools. If you use the source checkout, keep the repository together and make sure the assistant can run Python 3.9 or newer. If you installed the CLI, run `tidy-file-tree skill-path` to locate the bundled Skill.
 
-### Use the command line
+Replace the path below with your own and send this request to your assistant.
 
-Requires Python 3.9 or later. Windows PowerShell users can also use the wrappers in `scripts/`. When upgrading from an earlier version installed through pip, uninstall that package first.
+> Use tidy-file-tree to organize `D:\ToSort`. Group courses by topic, keep subtitles with their videos, and save the installers. Show me the plan first. Leave uncertain items in place. Wait for me to review and approve the preview before moving or renaming anything.
+
+1. **Identify what must stay together.** The assistant can inspect folders in parallel to identify complete projects, multipart archives, and videos with their subtitles.
+2. **Choose destinations across folders.** The assistant checks how the items relate to each other and suggests keeping them in place, moving them to existing folders, creating new categories, or deferring a decision. Open the plan from the live progress page to review the result.
+
+The host assistant manages models and any subagents. Python collects evidence, checks for omissions and conflicts, and handles previews, execution, and undo. Installing the CLI alone does not start an AI model.
+
+### Install the CLI
 
 ```bash
 git clone https://github.com/yeye45/tidy-file-tree.git
 cd tidy-file-tree
 python -m pip install .
-tidy-file-tree --lang en --help
+tidy-file-tree --help
 ```
 
-### Try sample data
-
-Open the review board with fictional sample data.
+From the repository root you can also substitute `python tidy_file_tree.py` for `tidy-file-tree` in the examples. To explore a folder first, run this read-only scan. The browser opens a folder list with views for the directory tree and storage usage.
 
 ```powershell
-$demo = New-Item -ItemType Directory -Path ("tidy-file-tree-demo-" + [guid]::NewGuid())
+tidy-file-tree scan "D:\ToSort" --tree --lang en
+```
+
+### Try the sample
+
+Run these PowerShell commands from the repository root. They create a separate folder under your home directory, populate it with fictional data, and open the offline workspace.
+
+```powershell
+$demoName = "tidy-file-tree-demo-" + [guid]::NewGuid()
+$demo = New-Item -ItemType Directory -Path (Join-Path $HOME $demoName)
 python tests/make_fixture.py $demo.FullName
 tidy-file-tree ui (Join-Path $demo.FullName "root") --lang en --open
 ```
 
-## Organize your files
+The sample comes without AI answers, so you may see no suggested destinations yet. Open **Review and edit destinations**, search for `unit-0`, click **Edit** on the first result, and select **Keep in place**. Reopen the item and try **Remove from draft**. The screenshot above shows a separate fictional example after AI review.
 
-1. **Inspect folders.** Run `tidy-file-tree scan "D:\ToSort" --tree` to open the read-only interactive directory tree (with free pan/zoom, collapsible wide branches, and on-demand drill-down) and review folder types and episode drafts.
-2. **Set the scope, inventory, and track progress.** Use `tidy-file-tree setup ask <directory>` to confirm your goal (organizing vs. reclaiming disk space), category preferences, and protected paths, then save answers with `tidy-file-tree setup apply <directory> answers.json`. Give your agent [SKILL.md](SKILL.md) to identify independent units and then decide their destinations. Run `tidy-file-tree progress <directory>` to follow both rounds. **Folders** lists units and groups by source. **Technical details** shows the S0–S6 records. Run `tidy-file-tree coverage <directory>` to check for omissions.
-3. **Review the plan.** Run `tidy-file-tree decisions <directory>` and `tidy-file-tree ui <directory> --no-open`. Open **Plan** on the live dashboard to see destinations and the AI rationale. Select a folder for examples and searchable details. Review **Your decisions**, adopt verified groups, then select **Preview draft**. Unassigned items stay in place.
-4. **Review and confirm.** The preview shows the source, expected destination, and any blockers for each action. If the changes look right, confirm this preview in your current conversation.
+## Review a plan
 
-**Details and assignments** lets you adjust individual items and compare changes. **Adopt across all groups** includes filtered-out groups and verified decisions to keep items in place. **Adopt filtered** only covers matching groups. Both skip groups with any manual assignment, unresolved evidence, conflicting answers, user choices or review-only items. Undo restores the batch in one step. Drafts leave files untouched. Check the preview for final paths when names collide.
+| What you want to do | Where to start |
+| --- | --- |
+| Get an overview | **Destinations** groups items by top-level folder. Open a folder for examples or choose **Quick spot check** to review up to eight items at a time. |
+| Change one item | **Review and edit destinations** lets you search and filter 16 items per page. Pick an existing folder, enter a new relative path, or keep the item in place. |
+| Change the organizing rules | Choose **Revise instructions** or **Ask AI to reconsider this group**. After submitting, return to chat and ask the assistant to read the feedback and update the affected groups. If offline, give it the downloaded feedback file. |
+| Decide later | Skip any question under **Optional decisions**. Unassigned items stay where they are. |
+| Accept the suggestions | Choose **Add … items to draft**. The count can include items that stay in place. Only moves and renames appear in the preview. |
+| Check what changed | **Risks and issues** identifies items to review. **Compare previous plan** compares the two latest saved plans, excluding browser drafts. |
 
-The host agent can include notes, examples and shared questions in its [second-round responses](references/grouping-task.md#方案摘要与共同问题). Compare folder layouts, choose an option or write your own instructions. **Revise instructions** works for one category or the entire plan. Live feedback stays under `review/` in the local task state. Ask your agent to read it with `decisions <directory> --feedback` and replan the affected groups. Offline, give the downloaded feedback file to your agent. Feedback leaves the draft and files unchanged. **Adjust the local draft directly** edits your browser draft instead.
+**Drafts, feedback, and preferences are separate.** Direct edits update your draft in the current browser. Feedback tells the assistant what you want changed for this plan. To reuse an instruction next time, save it under **Folder preferences** in the live workspace for this root. If the browser cannot save your draft, export it before refreshing.
 
-Use **Quick spot check** to review up to eight items at a time. Open a category and choose **Edit folder structure** to redirect, merge or flatten a branch. Drafts stay in your browser. Large drafts use IndexedDB. If saving fails, export before refreshing.
+<details>
+<summary>Adjust multiple folders at once</summary>
 
-**Risks and issues** links to affected groups by issue type. **Compare previous plan** compares the two latest saved plans and excludes browser drafts. After execution, check the history page for actual operations and main destinations.
+Open a category to merge branches or flatten a level. The **Advanced connection editor** supports bulk edits and a before-and-after comparison.
 
-Feedback applies to the current plan. Use **Folder preferences** on the live board to save, edit or remove notes for future planning in this root. The agent receives these notes on its next planning request. The current plan stays unchanged. Offline boards omit this list.
+Accepting suggestions across the entire scope includes groups outside the current filter and verified suggestions to keep items in place. Accepting only filtered results limits the change to matching groups. Both skip partially assigned groups, conflicts, and groups awaiting verification, a choice, or review. One undo restores the entire draft batch.
 
-For a standalone workflow, open the offline board with `tidy-file-tree ui <directory> --open`, download the action plan, and generate a preview and receipt with the command below.
+</details>
+
+### Preview and apply
+
+1. Request a preview in the live workspace. If offline, choose **Download plan for AI preview**. For a Windows system drive root, the live workspace also saves an actions table first. Return to chat and ask your assistant to preview it.
+2. Check original paths, final destinations, and blocked actions. Pay particular attention to name collisions. Generate a new preview after editing the draft.
+3. Once satisfied, explicitly approve that preview in chat. After execution, use **History Explorer** to find a file by its old folder. The [CLI reference](#cli-reference) also shows how to preview an undo.
+
+## Free up space
+
+When you choose to free up space, the plan highlights the largest measured items. Select **Largest groups** to investigate further. The chat history below occupies 8.6 GiB. Moving it to another folder on the same volume **frees 0 bytes**.
+
+![Storage example showing an in-app transfer suggestion for chat history and a partially measured build cache of at least 2.5 GiB](site/assets/readme-space-en.png)
+
+- `≥` means the measurement is partial. Parent folder sizes already include their children, so avoid adding them together.
+- In-app transfers, cache removal, and project cleanup tools need separate review and confirmation. The executor has no standalone delete action. Accepting a plan does not clear caches.
+- To inspect sizes, run `tidy-file-tree scan "D:\ToSort" --tree --size --lang en`. To add time-limited measurements to an ordinary plan, use `tidy-file-tree ui "D:\ToSort" --size --lang en --open`.
+
+## CLI reference
+
+<details>
+<summary>Track progress, export round two, and process feedback</summary>
+
+Use `tidy-file-tree setup ask "D:\ToSort"` to review goals, preferences, and protected paths. Save your answers with `tidy-file-tree setup apply "D:\ToSort" setup.json`. Keep `tidy-file-tree progress "D:\ToSort" --lang en` running for live status and next steps.
+
+After the assistant finishes the [first round](references/probe-task.md), run these commands from a working directory outside the folder being organized. Use `--out` to write UTF-8 directly in PowerShell 5.1.
+
+```powershell
+tidy-file-tree coverage "D:\ToSort" --json
+tidy-file-tree decisions "D:\ToSort" --round-two --fresh --out tasks.json
+```
+
+Have the assistant process `tasks.json` using the [second-round instructions](references/grouping-task.md). Once it produces `answers.json`, import the answers. When resuming, omit `--fresh` from both export and import and check for stale or missing answers.
+
+```powershell
+tidy-file-tree decisions "D:\ToSort" --answers answers.json --fresh
+tidy-file-tree ui "D:\ToSort" --lang en --no-open
+```
+
+Open the plan from the live progress page. After submitting a change request, use `tidy-file-tree decisions "D:\ToSort" --feedback` to list pending feedback and follow the [replanning instructions](references/grouping-task.md#读取反馈与局部重排). For a standalone offline workspace, use `tidy-file-tree ui "D:\ToSort" --lang en --open`. You can switch between Chinese and English in the browser.
+
+</details>
+
+<details>
+<summary>Preview a downloaded actions table, apply it, and view history</summary>
+
+Run the preview from the directory containing the downloaded table. Choose a new receipt filename for each preview.
 
 ```powershell
 tidy-file-tree apply "D:\ToSort" --actions tidy-file-tree-actions.tsv --dry-run --preview-html plan.html --receipt plan.tidy-file-tree-receipt.json
 ```
 
-Open `plan.html` to check the source paths, final destinations, and blockers. Once you've approved the changes, apply them with the same receipt.
+Open `plan.html` and check it. Once you have approved the preview, use the same table and receipt to apply it.
 
 ```powershell
 tidy-file-tree apply "D:\ToSort" --actions tidy-file-tree-actions.tsv --receipt plan.tidy-file-tree-receipt.json
 ```
 
-You can then browse pre-move folders in the **History Explorer** to see where items went, review the action log, or preview undoing the last batch:
+Use `history` to review the log. Replace `--open` with `--serve` for live file checks and the option to reveal files in Explorer. The last command only previews undoing the latest batch.
 
 ```powershell
-# Generate offline history.html (includes both History Explorer and Action Log views)
-tidy-file-tree history "D:\ToSort" --open
-
-# Or start a local live History Explorer (supports 1-click Reveal in Explorer & live existence checks)
-tidy-file-tree history "D:\ToSort" --serve
-
-# Preview undoing the last batch
+tidy-file-tree history "D:\ToSort" --lang en --open
 tidy-file-tree undo --journal "D:\ToSort\_organize\journal.tsv" --last --dry-run
 ```
 
-You approve the file operations. The preview receipt checks source identity and final destinations.
+</details>
 
-## Features
+## Limits and safety notes
 
-| Feature | Purpose |
-| --- | --- |
-| Interactive directory tree | Pan, zoom, and progressively drill down in a read-only tree showing folder types and episode drafts |
-| Live stage dashboard | `progress` tracks both rounds, coverage, user choices and execution history. Technical details include S0–S6 |
-| AI review and browser board | Export questions, import answers, confirm groups and node-level decisions, and inspect protected skips |
-| Preview, apply, and journal | Preview path changes and blockers, then verify with a JSON receipt before applying |
-| History Explorer and undo | Browse historical pre-move folders like a file manager to trace multi-hop/parent-move destinations; `--serve` adds 1-click Reveal in Explorer, plus full undo and recovery |
-| Multi-layer safety guardrails | `NO_TOUCH` / `WORKSPACE` / `FOREIGN` / `SECRET` markers, `--allow-system-drive` system-drive guards, toolchain/env protection, and explicit action tables |
-| Chinese and English UI | Switch languages across the board, tree, dashboard, and history views, or pass `--lang en` |
+- The main evidence comes from filenames and directory structure. The tool does not analyze images, audio, or video content. Check exported tasks for private paths before sharing.
+- Ordinary runs store state in `<root>\_organize\`. Use `markers` to manage `NO_TOUCH`, `WORKSPACE`, `FOREIGN`, and `SECRET`. Mark someone else's folder as `FOREIGN` to exclude its entire subtree from scans and organization.
+- On Windows, start with `tidy-file-tree scan C:/ --tree --depth 3 --lang en` for a read-only look. Prefer a specific subfolder. Organizing the system drive root requires explicit user consent and `--allow-system-drive`. State is stored under `%LOCALAPPDATA%` and system protections stay active.
+- Protected areas, credential markers, links, and reparse points block affected operations. The journal cannot replace backups. Check externally modified files or unverifiable state manually.
+- Integration tests cover Windows PowerShell 5.1 and PowerShell 7. Testing has yet to cover macOS and Linux on physical machines, hardware failures, or actual power loss.
 
 ## More detail
 
-See the [workflow guide](FLOW.md), [agent instructions](SKILL.md), [feedback guide](FEEDBACK.md), and [limits and safety notes](#limits-and-safety-notes). Cross-volume examples, receipt details, the actions table format, and advanced recovery notes are in the section below.
+[Workflow guide](FLOW.md) · [Agent instructions](SKILL.md) · [Feedback guide](FEEDBACK.md)
 
 <details>
-<summary>Advanced operations and safety boundaries</summary>
+<summary>AI answers, sampling, cross-volume moves, and interruptions</summary>
 
-### AI review, protection markers, and system drives
+### AI answers
 
-`tidy-file-tree decisions <directory> --round-two` exports all placement tasks. Add `--fresh` for a new run. `--need-ai` filters for difficult cases. Use `--answers` to import responses. From the browser tree, you can export AI questions with conflicts and sample filenames, then import answers at the corresponding nodes as tree drafts only. Write protection markers (`NO_TOUCH`, `WORKSPACE`, `FOREIGN`, `SECRET`) via `tidy-file-tree markers <directory> --action add ...` or `scripts/markers.ps1`. Targeting a system drive root (such as `C:\`) requires `--allow-system-drive` and isolates state under `%LOCALAPPDATA%`.
-
-Mark someone else's directory as `FOREIGN` to exclude its entire subtree from scanning and organization. Expanding a folder loads 200 subfolders per page by default and checks up to 50,000 entries per level. If you see a truncation warning, scan a smaller subfolder directly.
+`--round-two` exports all placement tasks. `--need-ai` selects only difficult cases. The browser tree can export questions with conflicts and example names. Importing responses updates only the tree draft. Expanding a folder loads 200 subfolders per page by default and checks up to 50,000 entries per level. If you see a truncation warning, scan a smaller subfolder directly.
 
 Set `mode` to `keep`, `move` with an existing `target`, `new` with a `newName` under the root, or `uncertain` to defer. A category and label alone cannot request a move or a new folder.
 
@@ -149,19 +204,15 @@ Cross-volume moves support local fixed NTFS volumes on Windows. The destination 
 
 ```powershell
 tidy-file-tree apply "D:\Sort" --actions actions.tsv --allow-cross-drive --destination-root "E:\Archive" --dry-run --receipt cross.json
+```
+
+Check and approve the cross-volume preview before running this command separately.
+
+```powershell
 tidy-file-tree apply "D:\Sort" --actions actions.tsv --allow-cross-drive --destination-root "E:\Archive" --receipt cross.json
 ```
 
-The PowerShell wrapper accepts `-AllowCrossDrive -DestinationRoot`. The tool verifies a staged copy before publishing it and checking the original. Reparse points, hard links, alternate data streams, extended attributes, or permission mismatches stop the move; a same-name destination also blocks it.
-
-### Limits and safety notes
-
-- Filenames and directory structure are the main evidence; image and audio/video content are not analyzed.
-- Deletion is not a standalone action. Credential markers, protected areas, links, and reparse points block affected operations.
-- The journal is not a backup. If objects changed externally or their state cannot be proven, inspect them manually.
-- Windows PowerShell 5.1/7 have integration coverage; macOS/Linux have not been validated on real systems.
-- Large scans may take time. Damaged or incomplete files are flagged but not repaired.
-- Failure checks cover process interruption and simulated write failures, not real power loss or hardware damage.
+The PowerShell wrapper accepts `-AllowCrossDrive -DestinationRoot`. The tool verifies a staged copy before publishing it and checking the original. Reparse points, hard links, alternate data streams, extended attributes, or permission mismatches stop the move. A same-name destination also blocks it.
 
 </details>
 
@@ -169,8 +220,10 @@ The PowerShell wrapper accepts `-AllowCrossDrive -DestinationRoot`. The tool ver
 
 Run tests with `python -B -m unittest discover -s tests -v`. Classification examples are in [baseline](cases/baseline.json).
 
-See the [feedback guide](FEEDBACK.md) before reporting an issue. The redacted summary is generated locally and is not uploaded; you choose what to submit.
+See the [feedback guide](FEEDBACK.md) before reporting an issue. The redacted summary stays local. You choose what to submit.
 
 ## License
 
-[MIT](LICENSE)
+The [MIT-NC license](LICENSE) permits non-commercial use, modification and distribution with the copyright and license notices retained. Commercial use requires prior written permission from the copyright holder.
+
+Copyright © 2026 yeye45.

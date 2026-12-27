@@ -127,7 +127,7 @@ def read(path):
         raise SafetyError('反馈格式无效') from exc
 
 
-def inbox(journal, board):
+def inbox(journal, board, *, pending_groups=None):
     """Index only verified files in the local state directory. Suppress stale text."""
     from decisions import _digest
     folder = journal.state_dir / 'review'
@@ -144,6 +144,11 @@ def inbox(journal, board):
             if _digest(payload) != ident:
                 raise SafetyError('反馈文件已修改')
             result, _ = resolve(board, payload)
+            if pending_groups is not None:
+                if payload['kind'] == 'plan':
+                    pending_groups.update(g['feedbackId'] for n in board['nodes'] for g in n['groups'])
+                else:
+                    pending_groups.update(payload['groups'])
             entries.append(dict(id=ident, status='pending', kind=result['kind'], groups=result['groupCount']))
         except (OSError, ValueError, RecursionError):
             entries.append(dict(id=ident, status='inactive'))

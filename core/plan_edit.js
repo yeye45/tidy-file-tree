@@ -1,4 +1,8 @@
 // Editing here changes the local draft only. No directories are created by the board.
+function checkedFolder(next) {
+  const path = customTargetPath(next);
+  return !path || next.split('/').some(p=>/^(_organize|con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(p)) ? null : path;
+}
 function editStructure(section) {
   const paths = new Map();
   for (const row of section.rows) {
@@ -32,7 +36,7 @@ function editStructure(section) {
     if (!pick.value) {preview.textContent = t('没有匹配的目标目录。'); return;}
     const branch = normalizePath(pick.value), depth = pick.value.split('/').length;
     const next = dest.value.trim().replace(/\\/g,'/');
-    if (!customTargetPath(next) || next.split('/').some(p=>/^(_organize|con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(p))) {
+    if (!checkedFolder(next)) {
       preview.textContent = t('请输入根目录内有效的相对路径。');
       return;
     }

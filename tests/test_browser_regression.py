@@ -65,6 +65,7 @@ class BrowserRegression(unittest.TestCase):
                 page.goto(preview.as_uri())
                 expect(page.locator("#title")).to_contain_text("Execution preview")
                 expect(page.locator("#snapshot")).to_contain_text("no files changed")
+                expect(page.locator("#previewNext")).to_contain_text("Check each source")
                 expect(page.get_by_text("filed.txt", exact=True).first).to_be_visible()
 
                 page.goto((PROJECT / "site" / "index.html").as_uri())
@@ -102,9 +103,9 @@ class BrowserRegression(unittest.TestCase):
                         page.goto(url)
                         step = page.locator("#nextStepBanner")
                         expect(step).to_have_attribute("data-step", "start_analysis")
-                        expect(step).to_contain_text("AI next step")
+                        expect(step).to_contain_text("No action needed from you now")
                         expect(page.locator("#journey .step")).to_have_count(5)
-                        expect(page.locator("#journey")).to_contain_text("Identify units")
+                        expect(page.locator("#journey")).to_contain_text("Identify files that belong together")
                         expect(page.locator("#journey")).to_contain_text("Decide destinations")
                         expect(page.locator("#stepper")).to_be_hidden()
                         expect(page.locator("#stepper .step")).to_have_count(7)
@@ -130,7 +131,7 @@ class BrowserRegression(unittest.TestCase):
                         }), encoding="utf-8")
                         run("ui", root, "--no-open")
                         expect(step).to_have_attribute("data-step", "review_plan")
-                        expect(step).to_contain_text("Your decision")
+                        expect(step).to_contain_text("Your action needed")
                         expect(page.locator("#metrics .metric").nth(2).locator(".metric-v")).to_have_text("1")
                         with page.context.expect_page() as popup:
                             page.locator("#openWorkbench").click()
@@ -162,6 +163,9 @@ class BrowserRegression(unittest.TestCase):
                         self.assertFalse((org / 'workbench-actions.tsv').exists())
                         board.reload()
                         expect(board.locator('#planContent')).to_contain_text('Feedback is pending')
+                        board.locator('#planList').click()
+                        expect(board.locator('#listRows')).to_contain_text('Change requested')
+                        board.keyboard.press('Escape')
                         self.assertEqual(board.evaluate('foState().linked'), 0)
                         board.locator('#detailButton').click()
                         board.get_by_role("button", name="Preview changes").click()
@@ -201,6 +205,51 @@ class BrowserRegression(unittest.TestCase):
                 finally:
                     if server.poll() is None:
                         server.terminate()
+
+    def test_large_space_review_paginates_and_keeps_unmeasured_items_distinct(self):
+        from ui import render_html
+        with tempfile.TemporaryDirectory(prefix='.tidy-space-demo-', dir=PROJECT) as temp:
+            root = Path(temp)
+            groups = []
+            for i in range(701):
+                name = f'File-{i:03}'
+                groups.append(dict(id=str(i), name=name, status='verified', batchEligible=True,
+                    units=[dict(id=i, relative=name, source=str(root / name), sourceWitness=str(i))],
+                    suggest=dict(target='@keep'), sizeBytes=i * 1024 if i else None, sizePartial=i==700,
+                    ai=dict(spaceAdvice=dict(kind='project', note='Check build settings')) if i==700 else None))
+            data = dict(root=str(root), spaceGoal=True, sizeReport=True, zones=[], proposedCategories={},
+                        nodes=[dict(id='files', name='files', path=str(root), groups=groups)])
+            board = root / 'plan.html'
+            board.write_text(render_html(root, data, lang='en'), encoding='utf-8')
+            with sync_playwright() as p:
+                chrome = Path(r'C:\Program Files\Google\Chrome\Application\chrome.exe')
+                edge = Path(r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe')
+                browser = p.chromium.launch(executable_path=next((str(x) for x in (chrome, edge) if x.is_file()), None))
+                page = browser.new_page(viewport=dict(width=360,height=800), color_scheme='dark')
+                page.goto(board.as_uri())
+                expect(page.locator('.space-line')).to_have_count(3)
+                expect(page.locator('.space-line').first).to_contain_text('≥ 700 KiB')
+                expect(page.locator('.space-line').first).to_contain_text('Check build settings')
+                expect(page.locator('.space-card')).to_contain_text('0 bytes')
+                page.locator('#spaceAdvice').click()
+                expect(page.locator('#pageRows .locate')).to_have_count(1)
+                page.keyboard.press('Escape')
+                page.locator('#planList').click()
+                expect(page.locator('.simple-row')).to_have_count(16)
+                page.locator('#listRows [data-page="1"]').click()
+                expect(page.locator('.simple-row').first).to_contain_text('File-016')
+                page.locator('#listSearch').fill('File-700')
+                expect(page.locator('.simple-row')).to_have_count(1)
+                page.locator('#overview .dialog-head button').click()
+                page.locator('#planSizes').click()
+                page.locator('#rowFilter').fill('File-000')
+                expect(page.locator('#pageRows .locate')).to_contain_text('Unknown size')
+                page.locator('#overview .dialog-head button').click()
+                page.locator('#planAdopt').click()
+                expect(page.locator('#planReview')).to_be_hidden()
+                self.assertEqual(page.evaluate('foState().linked'), 701)
+                self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), 360)
+                browser.close()
 
     def test_verified_draft_review_across_folders_and_mobile(self):
         with tempfile.TemporaryDirectory(prefix='.tidy-file-tree-review-', dir=PROJECT) as tmp:
@@ -271,6 +320,37 @@ class BrowserRegression(unittest.TestCase):
                 page.goto(board.as_uri())
                 self.assertEqual(page.evaluate('document.documentElement.scrollWidth'), 390)
                 expect(page.locator('#planContent')).to_contain_text('Store lessons together')
+                expect(page.locator('#planAdopt')).to_have_text('Add 3 items to draft')
+                self.assertLess(page.locator('#planAdopt').bounding_box()['y'], 790)
+                page.locator('#planList').click()
+                expect(page.locator('#listRows .simple-row')).to_have_count(5)
+                page.locator('#listMode').select_option('suggest')
+                expect(page.locator('#listRows .simple-row')).to_have_count(3)
+                page.locator('#listSearch').fill('Left/')
+                expect(page.locator('#listRows .simple-row')).to_have_count(1)
+                page.locator('[data-edit-row]').click()
+                page.locator('#itemTarget').select_option('@new')
+                page.locator('#itemNew').fill('../Outside')
+                page.locator('#itemApply').click()
+                expect(page.locator('#itemError')).not_to_be_empty()
+                page.locator('#itemNew').fill('Reading/Notes')
+                page.locator('#itemApply').click()
+                expect(page.locator('#listNotice')).to_contain_text('Draft updated')
+                self.assertEqual(list(page.evaluate('Object.values(foState().placements)')),
+                                 [str(root / 'Reading' / 'Notes')])
+                self.assertFalse((root / 'Reading').exists())
+                page.locator('#listMode').select_option('draft')
+                page.locator('[data-edit-row]').click()
+                page.locator('#itemKeep').click()
+                self.assertEqual(list(page.evaluate('Object.values(foState().placements)')), ['@keep'])
+                page.keyboard.press('Escape')
+                page.locator('#undoButton').click()
+                page.locator('#undoButton').click()
+                self.assertEqual(page.evaluate('foState().linked'), 0)
+                page.locator('#choicesButton').click()
+                page.locator('#deferChoice').click()
+                expect(page.locator('#overview')).to_be_hidden()
+                expect(page.locator('#choicesButton')).to_be_visible()
                 page.locator('#planSizes').click()
                 expect(page.locator('#pageRows .locate').first).to_contain_text('4 KiB · Other')
                 page.locator('#rowFilter').fill('Both')
@@ -437,6 +517,8 @@ class BrowserRegression(unittest.TestCase):
                 page.locator('#detailButton').click()
                 self.assertEqual(page.evaluate('window.foState().linked'), 1)
                 page.locator('#reviewButton').click()
+                expect(page.locator('#reviewPaths')).to_contain_text('Rename')
+                page.locator('#reviewList summary').click()
                 self.assertIn('Scheduled to rename (1)', page.locator('#reviewText').inner_text())
                 with page.expect_download() as download:
                     page.locator('#downloadActions').click()
@@ -583,6 +665,23 @@ class BrowserRegression(unittest.TestCase):
                         page.locator('#size-order').click()
                         expect(page.locator('#tree .node-title').nth(1)).to_have_text('sub_000')
 
+                        expect(page.locator('body')).to_have_attribute('data-view', 'list')
+                        page.locator('button[data-view="space"]').click()
+                        expect(page.locator('#tree .node-title').nth(1)).to_have_text('sub_150')
+                        expect(page.locator('#scan-help')).to_contain_text('Parent totals')
+                        self.assertEqual(page.locator('#tree .node').nth(1).evaluate(
+                            "e=>e.style.getPropertyValue('--share')"), '100%')
+                        page.locator('button[data-view="tree"]').click()
+                        expect(page.locator('#canvas-zoom')).to_be_visible()
+                        page.locator('button[data-view="list"]').click()
+                        expect(page.locator('#tree .node-title').nth(1)).to_have_text('sub_000')
+                        page.set_viewport_size(dict(width=390, height=844))
+                        page.locator('#tree-search').fill('not-a-folder')
+                        expect(page.locator('#no-matches')).to_be_visible()
+                        self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), 390)
+                        page.locator('#tree-search').fill('')
+                        page.set_viewport_size(dict(width=1280, height=720))
+
                         # Transient failure shows error + retry in both English and Chinese.
                         def fail_expand(route):
                             route.fulfill(status=500, content_type="application/json",
@@ -691,7 +790,7 @@ class BrowserRegression(unittest.TestCase):
                 page.locator('#expTree button[data-exp-dir="Intake"]').click()
                 page.locator("#expListPane tr").filter(has_text="Toolkit").dblclick()
                 expect(page.locator("#expListPane .exp-item-name")).to_have_text(["original.txt"])
-                page.get_by_role("button", name="Preview undo for the parent folder operation").click()
+                page.get_by_role("button", name="Copy undo preview command for parent action").click()
                 expect(page.locator("[data-exp-undo-seq]")).to_have_text("Copied")
                 self.assertIn(" --exact-seq ", page.evaluate("window.copiedUndo"))
                 self.assertTrue(page.evaluate("window.copiedUndo").endswith(" --dry-run"))
@@ -823,6 +922,7 @@ class BrowserRegression(unittest.TestCase):
                 self.assertIn('"linked":1', page.evaluate("JSON.stringify(window.foState())"))
 
                 page.locator("#reviewButton").click()
+                page.locator("#reviewList summary").click()
                 self.assertIn("Unassigned", page.locator("#reviewText").inner_text())
                 page.locator("#review form button").click()
                 page.locator("#language").select_option("zh-CN")
@@ -838,7 +938,8 @@ class BrowserRegression(unittest.TestCase):
                 page.locator("#groupSearch").fill("Sample Set")
 
                 page.locator("#reviewButton").click()
-                self.assertIn("待连", page.locator("#reviewText").inner_text())
+                page.locator("#reviewList summary").click()
+                self.assertIn("未安排", page.locator("#reviewText").inner_text())
                 page.locator("#review form button").click()
                 # The ordinary group action fills the unassigned unit while
                 # retaining the first unit's explicit Keep assignment.
@@ -867,6 +968,8 @@ class BrowserRegression(unittest.TestCase):
                                       ["@keep", str(root / "archive")])
 
                 page.locator("#reviewButton").click()
+                self.assertFalse(page.locator('#reviewExtras').evaluate('d=>d.open'))
+                page.locator('#reviewExtras summary').click()
                 root_arg = str(root).replace("'", "''") if os.name == "nt" else str(root).replace("'", "'\"'\"'")
                 self.assertIn(f"tidy-file-tree apply '{root_arg}' --actions", page.locator("#previewCmdText").inner_text())
                 correction = page.locator(".correction-row").filter(has=page.locator('[data-correction="what"]'))

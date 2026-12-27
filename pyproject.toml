@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,14 +8,14 @@ version = "0.1.0"
 description = "顺着结构切分，而不是按扩展名硬套——分阶段的文件整理工具"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = "LicenseRef-MIT-NC"
+license-files = ["LICENSE"]
 authors = [{ name = "yeye45" }]
 keywords = ["file-organizer", "deduplication", "archive", "cli"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: End Users/Desktop",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Topic :: System :: Filesystems",

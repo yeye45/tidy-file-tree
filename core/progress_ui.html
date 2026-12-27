@@ -68,11 +68,13 @@ input:focus,select:focus,button:focus-visible{outline:2px solid var(--accent-mid
 .banner{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:11px 14px;border-radius:var(--radius);border:1px solid var(--border);margin-bottom:14px;font-size:13px}
 .banner.warn{background:var(--warn-soft);border-color:rgba(180,83,9,.28);color:var(--warn)}
 .banner.danger{background:var(--danger-soft);border-color:rgba(220,38,38,.3);color:var(--danger)}
-.banner.next{background:var(--accent-soft);border-color:var(--accent-mid);color:var(--text)}
-.banner.next[data-actor="user"]{background:var(--warn-soft);border-color:rgba(180,83,9,.28)}
-.banner.next .next-body{display:grid;gap:3px;min-width:0;flex:1}
-.banner.next .next-tag{flex:0 0 auto;font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--accent);color:#fff}
-.banner.next[data-actor="user"] .next-tag{background:var(--warn);color:var(--surface)}
+.summary-card{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px 20px;align-items:start;padding:18px 20px;background:linear-gradient(120deg,var(--accent-soft) 0%,var(--surface) 68%);border:1px solid var(--accent-mid);border-radius:16px;box-shadow:var(--shadow);margin:14px 0 16px}
+.summary-card a{padding:10px 15px;color:var(--surface);background:var(--accent);border-radius:9px;text-decoration:none;font-weight:600;align-self:center;text-align:center}
+.summary-main{min-width:0;overflow-wrap:anywhere}.summary-eyebrow{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:3px}.summary-main strong{display:block;font-size:20px;line-height:1.35}.summary-detail{display:block;color:var(--muted);margin-top:5px;max-width:75ch}
+.summary-meta{grid-column:1/-1;display:flex;gap:8px 18px;flex-wrap:wrap;color:var(--muted);font-size:13px}.summary-meta strong{color:var(--text)}
+.summary-card[data-actor="user"]{border-color:rgba(180,83,9,.38);background:linear-gradient(120deg,var(--warn-soft),var(--surface) 68%)}
+.summary-card[data-actor="user"] .summary-eyebrow{color:var(--warn)}
+.stale-note{grid-column:1/-1;padding:9px 11px;border-radius:8px;background:var(--warn-soft);color:var(--warn);font-weight:600;font-size:13px}
 .banner strong{font-weight:700}
 
 .stepper{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;margin-bottom:14px}
@@ -197,6 +199,7 @@ tr:hover td{background:var(--surface-2)}
 #journey :is(.active,.issue) .bar{display:block}
 #journey .wait{color:var(--muted)}
 @media(max-width:600px){
+  .summary-card{grid-template-columns:minmax(0,1fr);padding:14px;gap:10px}
   #journey .step{grid-template-columns:90px minmax(0,1fr);gap:4px 14px;padding:12px}
   #journey .step-val{grid-column:2;text-align:left}
   #journey .step-top{gap:4px;flex-wrap:wrap}
@@ -229,7 +232,7 @@ tr:hover td{background:var(--surface-2)}
     </div>
   </header>
 
-  <div id="nextStepBanner" class="banner next" role="status" aria-live="polite" hidden></div>
+  <section id="nextStepBanner" class="summary-card" role="status" aria-live="polite" hidden></section>
   <div id="quarantineBanner" class="banner warn" hidden></div>
 
   <section id="journey" class="stepper"></section>
@@ -237,7 +240,7 @@ tr:hover td{background:var(--surface-2)}
     <summary id="folderLabel"></summary>
     <section class="card">
       <div class="card-head">
-        <h2 id="nodesTitle" class="card-title">目录阶段进度</h2>
+        <h2 id="nodesTitle" class="card-title">各文件夹进度</h2>
         <span id="nodesSub" class="card-sub"></span>
       </div>
       <div class="toolbar">
@@ -318,13 +321,15 @@ const dict = {
   sysBadge: ['系统盘模式 · 外置状态', 'System Drive · External State'],
   working: ['最近有更新', 'Recent update'],
   diagnostics:['技术详情 · 阶段、产物与动态','Technical details · Stages, artifacts and activity'],
-  prep:['准备范围','Scope'], first:['识别最小整理单元','Identify units'], second:['判断去向','Decide destinations'],
-  review:['核对方案','Review plan'], apply:['执行与记录','Apply and log'],
+  prep:['确认整理范围','Check the scope'], first:['检查哪些文件要放在一起','Identify files that belong together'], second:['规划文件去向','Decide destinations'],
+  review:['核对整理方案','Review the plan'], apply:['整理文件并记录变动','Apply and record changes'],
   scope:['{total} 个对象 · 已保护 {p} 项','{total} items · {p} protected'],
-  units:['已识别 {units} 个单元','{units} units identified'],
+  units:['可独立整理 {units} 项','{units} units identified'],
   placement:['已核实 {verified} / {groups} 组','{verified} / {groups} groups verified'],
+  waitingChoice:['等你选择','Your choice'],
+  choiceProgress:['已核实 {verified} 组，另有 {user} 组等你决定','{verified} verified, {user} awaiting your choice'],
   actions:['动作表 {n} 项','{n} planned actions'], preview:['预演 {n} 项','{n} actions previewed'],
-  noPlan:['等待整理方案','Awaiting a plan'], noChanges:['本轮无变更','No changes'],
+  readyPlan:['可以查看方案','Ready to review'], noPlan:['等待整理方案','Awaiting a plan'], noChanges:['本轮无变更','No changes'],
   needsResolution:['待裁决','Needs review'],
   aiConflict:['主代理需裁决分歧','Lead agent review needed'],
   aiDetail:['{n} 组存在冲突回答，暂不采用。已核实的建议可以单独加入草稿。','{n} groups have conflicting answers. Only verified suggestions can be added in bulk.'],
@@ -343,9 +348,12 @@ const dict = {
   theme: ['深浅色', 'Theme'],
   updatedAt: ['状态更新 {time}', 'Snapshot updated {time}'],
   quarantineAlert: ['隔离区 {dir} 发现 {n} 项。已记录的隔离移动可在原批次中预演撤销。', 'Found {n} item(s) in quarantine {dir}. Preview undo for recorded moves in the original batch.'],
-  next_auto: ['AI 下一步', 'AI next step'],
-  next_user: ['需要你确认', 'Your decision'],
-  next_none: ['当前结论', 'Current status'],
+  next_auto: ['目前无需你操作', 'No action needed from you now'],
+  next_user: ['需要你操作', 'Your action needed'],
+  next_none: ['当前无需操作', 'No action needed'],
+  recordedOps: ['已记录 {n} 项文件操作', '{n} file operation(s) recorded'],
+  noRecordedOps: ['尚无已记录的文件操作', 'No file operations are recorded yet'],
+  staleProgress: ['最近一条进度记录已超过 5 分钟。请回到整理对话检查当前情况。', 'The latest progress record is over 5 minutes old. Return to the organization conversation to check the current situation.'],
   next_wait: ['进度已暂停或断开，刷新后查看最新下一步。', 'Live progress is paused or disconnected. Refresh for the latest next step.'],
   next_unavailable: ['等待进度数据', 'Waiting for progress data'],
   next_unavailable_detail: ['状态读取中。进度页会在记录更新后同步。', 'Reading the current state. This page updates when records change.'],
@@ -377,7 +385,7 @@ const dict = {
   mCheck:['需你选择','Your choices'],mCheckSub:['另有 {n} 组待核实 · {c} 组 AI 冲突','{n} awaiting verification · {c} AI conflicts'],
   mExec: ['已执行动作', 'Applied Ops'], mExecSub: ['移动 {m} · 改名 {r} · 建目录 {k}', 'Move {m} · Rename {r} · Mkdir {k}'],
   mProt: ['已自动保护隔离', 'Protected / Isolated'], mProtSub: ['跳过 {p} 处 · SECRET {s} 处（不列路径）', '{p} skipped · {s} SECRET (redacted)'],
-  nodesTitle: ['目录阶段进度', 'Folder Stage Progress'],
+  nodesTitle: ['各文件夹进度', 'Folder Stage Progress'],
   nodesSub: ['共 {total} 项', '{total} items'],
   fAll: ['全部 {n}', 'All {n}'], fPending: ['待识别 {n}', 'Pending {n}'], fWorking: ['待核实 {n}', 'In progress {n}'], fDone: ['已完成 {n}', 'Done {n}'], fProtected: ['受保护 {n}', 'Protected {n}'],
   searchHint: ['搜索目录名…', 'Search folders…'],
@@ -410,21 +418,21 @@ const t = (k, v = {}) => (dict[k]?.[Number(lang === 'en')] ?? k).replace(/\{(\w+
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const nextSteps = {
   start_analysis: [['开始只读检查', 'Start read-only inspection'],
-                   ['发现 {count} 个候选节点。AI 核对范围与已有偏好，继续查看目录结构。', '{count} candidate nodes found. Check the scope and saved preferences, then inspect the folder structure.']],
+                   ['发现 {count} 个待检查项目。先核对范围、已有偏好和目录结构。', '{count} candidate nodes found. Check the scope and saved preferences, then inspect the folder structure.']],
   continue_classification: [['继续识别目录', 'Continue identifying folders'],
                             ['还需识别 {count} 项。先判断用途和保护边界。', '{count} item(s) remain. Identify their purpose and protection boundaries first.']],
-  continue_counting: [['清点可独立整理的单元', 'Inventory independent units'],
+  continue_counting: [['清点可以单独整理的文件和文件夹', 'Inventory independent units'],
                       ['还有 {count} 个目录需要清点，强依赖组件整套保留。', '{count} folder(s) need inventory. Keep dependent components together.']],
   continue_grouping: [['完成归组', 'Complete grouping'],
                       ['还有 {count} 个目录需要归组。完成后生成分类建议。', '{count} folder(s) need grouping, then prepare destination suggestions.']],
   continue_analysis: [['生成整理建议', 'Prepare suggestions'],
                       ['继续检查现有记录，只把需要偏好或证据的项目留给用户。', 'Use the existing observations and surface decisions that need a preference or more evidence.']],
-  prepare_review: [['准备预演或连线工作台', 'Prepare a preview or review board'],
-                   ['已有整理建议。AI 会准备可核对的动作，并提示需要确认的部分。', 'Suggestions are available. Prepare reviewable actions and identify what needs confirmation.']],
-  preview_plan: [['预演已生成的动作表', 'Preview the action plan'],
-                 ['动作表有 {count} 项。AI 会生成预演供你核对，不写入文件变更。', 'The plan contains {count} action(s). Generate a read-only preview for review.']],
+  prepare_review: [['准备整理方案', 'Prepare a preview or review board'],
+                   ['已有整理建议，下一步是汇总去向和需要你确认的问题。', 'Suggestions are available. Prepare reviewable actions and identify what needs confirmation.']],
+  preview_plan: [['准备移动预演', 'Preview the action plan'],
+                 ['共有 {count} 项变动等待预演。预演不会修改文件。', 'The plan contains {count} action(s). Generate a read-only preview for review.']],
   review_plan: [['确认要整理的项目和去向', 'Review what should move and where'],
-                ['打开「整理方案」，核对去向和改名建议，再点击「查看预演」。', 'Open Plan, review destinations and renames, then select Preview changes.']],
+                ['打开整理方案，把接受的建议加入草稿，再预演要移动或改名的项目。', 'Add suggestions to your draft, then preview moves and renames.']],
   confirm_preview: [['预演已生成，等你确认', 'Preview ready for your confirmation'],
                     ['拟执行 {count} 项。核对来源和落点后，在当前整理对话中说「确认执行这份预演」。', 'Review the source and destination of each of the {count} proposed actions, then say “Confirm this preview” in the current conversation.']],
   review_blocked: [['核对被拦截的动作', 'Review blocked actions'],
@@ -502,7 +510,21 @@ function renderNextStep(step) {
   }
   const previewLink = cfg.live && !paused && !connBroken && /^preview\/[a-f0-9]{24}$/.test(snap?.previewUrl)
     ? `<a href="${esc(snap.previewUrl)}" target="_blank" rel="noopener">${lang === 'en' ? 'Open preview' : '打开预演'}</a>` : '';
-  const content = `<span class="next-tag">${esc(t('next_' + actor))}</span><div class="next-body"><strong>${esc(title)}</strong><span>${esc(connBroken || paused ? t('next_wait') : detail)}</span></div>${previewLink}`;
+  const canOpen = cfg.live && !paused && !connBroken && $('openWorkbench') && !$('openWorkbench').hidden;
+  const historyLink = cfg.live && !paused && !connBroken && ['completed','review_partial','check_execution'].includes(step?.id)
+    ? `<a href="history?lang=${lang}">${lang==='en'?'Review history':'查看执行记录'}</a>` : '';
+  const nextLink = historyLink || previewLink || (canOpen && step?.id==='review_plan' && actor==='user'
+    ? `<a href="workbench?lang=${lang}" target="_blank" rel="noopener">${lang==='en'?'Open plan':'查看整理方案'}</a>` : '');
+  const age = snap?.latestEventAt ? Date.now() - new Date(snap.latestEventAt).getTime() : 0;
+  const stale = cfg.live && !connBroken && !paused && age > 5 * 60 * 1000 && actor !== 'none';
+  const opCount = snap?.stages?.s5?.done;
+  const content = `<div class="summary-main">
+    <div class="summary-eyebrow">${esc(t('next_' + actor))}</div>
+    <strong>${esc(title)}</strong>
+    <span class="summary-detail">${esc(connBroken || paused ? t('next_wait') : detail)}</span>
+    </div>${nextLink}
+    ${Number.isFinite(opCount) ? `<div class="summary-meta">${esc(opCount ? t('recordedOps',{n:opCount}) : t('noRecordedOps'))}</div>` : ''}
+    ${stale ? `<div class="stale-note">${esc(t('staleProgress'))}</div>` : ''}`;
   banner.hidden = false;
   banner.dataset.actor = actor;
   banner.dataset.step = step?.id || 'loading';
@@ -634,16 +656,17 @@ function render() {
   const previewed = ['previewed','executing','partial','executed'].includes(review?.status);
   const scopeReady = s.s1.total > 0 && !s.s6.scanError && !s.s6.truncated;
   const progress = (done,started) => done ? 'done' : started ? 'active' : 'wait';
+  const choicesOnly = r.user>0 && r.user+r.verified===r.groups && !r.conflict;
   $('journey').innerHTML = renderSteps([
     {code:'01',name:t('prep'),state:progress(scopeReady,true),bar:scopeReady?100:0,
       val:t('scope',{total:s.s1.total,p:snap.protectedSkipped + snap.secretCount})},
     {code:'02',name:t('first'),state:progress(s.s6.scopeComplete,scopeReady),
       bar:stepDefs[6].bar,val:t('units',r)},
     {code:'03',name:t('second'),state:r.conflict?'issue':progress(r.groups && r.verified===r.groups,r.groups),
-      label:r.conflict?t('needsResolution'):null,bar:pct(r.verified,r.groups),val:t('placement',r)},
+      label:r.conflict?t('needsResolution'):choicesOnly?t('waitingChoice'):null,bar:pct(r.verified,r.groups),val:t(choicesOnly?'choiceProgress':'placement',r)},
     {code:'04',name:t('review'),state:progress(noChanges || executionDone,previewed || s.s4.planCount || s.s4.uiReady),
       bar:noChanges || executionDone ? 100 : 0,
-      val:noChanges?t('noChanges'):previewed?t('preview',{n:review.count}):s.s4.planCount?t('actions',{n:s.s4.planCount}):t('noPlan')},
+      val:noChanges?t('noChanges'):previewed?t('preview',{n:review.count}):s.s4.planCount?t('actions',{n:s.s4.planCount}):s.s4.uiReady?t('readyPlan'):t('noPlan')},
     {...stepDefs[5],code:'05',name:t('apply')},
   ]);
   const covPct = !s.s6.scanError && !s.s6.truncated && s.s6.total > 0 ? `${pct(s.s6.covered, s.s6.total)}%` : '—';
@@ -844,7 +867,16 @@ window.addEventListener('hashchange',followFolderLink);
 document.querySelector('a[data-url="#folders"]')?.addEventListener('click',()=>{$('folders').open=true;});
 followFolderLink();
 render();
-if (cfg.live) startStream();
+if (cfg.live) {
+  startStream();
+  // The event stream only sends changed snapshots. Update elapsed time while idle too.
+  setInterval(() => {
+    if (!paused && !connBroken && snap) {
+      renderNextStep(snap.nextStep);
+      $('updatedMeta').textContent = t('updatedAt', {time: fmtTime(snap.captured)});
+    }
+  }, 15000);
+}
 </script>
 </body>
 </html>
