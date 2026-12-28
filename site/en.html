@@ -16,6 +16,7 @@
     <nav aria-label="Main navigation">
       <a href="#workflow">Workflow</a>
       <a href="#start">Quick start</a>
+      <a href="help.en.html">User guide</a>
       <a href="https://github.com/yeye45/tidy-file-tree">GitHub</a>
       <a class="lang" href="index.html" hreflang="zh-CN" lang="zh-CN">简体中文</a>
     </nav>
@@ -25,15 +26,16 @@
     <section class="hero" aria-labelledby="main-title">
       <div class="hero-copy">
         <h1 id="main-title">Preview first.<br><span>Then move.</span></h1>
-        <p>Use the folder structure to decide which files belong together. Assign groups on a visual board and preview your changes before moving anything.</p>
+        <p>AI identifies files that belong together. You review their destinations. Editing a draft and previewing changes leave your files in place.</p>
         <div class="hero-actions">
           <a class="primary" href="#demo">Try the sample</a>
           <a href="#start">Install</a>
+          <a href="help.en.html#first">First time here?</a>
         </div>
       </div>
       <figure class="preview">
-        <a href="assets/board-en.png"><img src="assets/board-en.png" width="1280" height="740"
-          alt="English review board. Workshop recordings go to Learning, episodes go to Video, and the game runtime stays in place."></a>
+        <a href="assets/board-en.png"><img src="assets/board-en.png" width="1080" height="940"
+          alt="The board suggests checking destinations before moving six items into Learning, Videos and Installers and keeping one in place."></a>
         <figcaption>Review board with sample data · Click to enlarge</figcaption>
       </figure>
     </section>
@@ -41,11 +43,12 @@
     <section class="section" id="workflow" aria-labelledby="workflow-title">
       <h2 id="workflow-title">From folder structure to an action plan</h2>
       <ol class="workflow">
-        <li><h3>Find files that belong together</h3><p>Scan for structural and naming clues. An AI agent can use them to check episode sequences or identify software resources that should stay together.</p></li>
-        <li><h3>Review the destinations</h3><p>Inspect the groups and evidence in your browser. Assign a whole group or one item to a folder, or choose Keep in place.</p></li>
-        <li><h3>Preview, then apply</h3><p>Download the actions table. Check each source and destination before applying the same receipt. The journal supports undo and recovery.</p></li>
+        <li><h3>Ask AI to plan</h3><p>Specify a folder and any exclusions. AI first identifies files that belong together, then plans destinations across the folder.</p></li>
+        <li><h3>Review the draft</h3><p>Check Destinations, then choose Review and edit destinations to change an item. Send feedback to ask AI to reconsider a group.</p></li>
+        <li><h3>Preview and confirm</h3><p>Check the old and new paths before confirming in your conversation. If you edit the draft, preview it again.</p></li>
       </ol>
-      <a class="text-link" href="https://github.com/yeye45/tidy-file-tree/blob/main/README.en.md#organize-your-own-files">Read the workflow guide</a>
+      <a class="text-link" href="help.en.html#first">Copy a first request for your AI assistant →</a>
+      <aside class="safety-note"><strong>Editing and previewing never move files.</strong><span>Files change only after you review the preview and explicitly confirm execution.</span></aside>
     </section>
 
     <section class="section" id="start" aria-labelledby="start-title">
@@ -87,6 +90,7 @@ tidy-file-tree ui (Join-Path $demo.FullName "root") --lang en --open</code></pre
     <div class="footer-links">
       <a href="https://github.com/yeye45/tidy-file-tree/blob/main/README.en.md">Project README</a>
       <a href="https://github.com/yeye45/tidy-file-tree/issues">Report an issue</a>
+      <a href="help.en.html">User guide</a>
     </div>
   </footer>
 </body>

@@ -14,6 +14,7 @@ import webbrowser
 
 import apply_state
 import decisions
+import plan_draft
 import plan_feedback
 import plan_preferences
 from coverage import current_stage_path, SKIP_NAMES, grouping_coverage, unit_count, valid_action, unlisted_children, scope_index
@@ -121,6 +122,14 @@ def _plan_review(journal, plan, done_rows):
     return None
 
 
+class WorkbenchError(SafetyError):
+    """Return the failed check and row number without sending filesystem details."""
+    def __init__(self, code, row=None):
+        super().__init__(code)
+        self.code = code
+        self.row = row
+
+
 def _submit_workbench(journal, rows, probe=None):
     if not isinstance(rows, list) or not rows:
         raise SafetyError('动作表为空')
@@ -131,9 +140,9 @@ def _submit_workbench(journal, rows, probe=None):
         references.boundaries(root)
         guard(root, root, protection, allow_root=True)
         if journal.unresolved():
-            raise SafetyError('有未完成事务')
+            raise WorkbenchError('recovery_required')
         actions = []
-        for row in rows:
+        for index, row in enumerate(rows):
             if (not isinstance(row, list) or len(row) != len(ACTION_FIELDS)
                     or any(not isinstance(value, str) or '\x00' in value for value in row)):
                 raise SafetyError('动作格式无效')
@@ -141,14 +150,22 @@ def _submit_workbench(journal, rows, probe=None):
             if (op not in ('move', 'rename') or not os.path.isabs(source)
                     or (op == 'move' and not os.path.isabs(target))):
                 raise SafetyError('实时工作台只接收整理根内的移动和改名')
-            guard(source, root, protection)
-            references.check_unit(source)
-            if block_kind(source, protection.markers, descendants=True):
-                raise SafetyError('来源含有受保护路径')
-            if op == 'move':
-                guard(target, root, protection, allow_container=True)
-            else:
-                rename_target(source, target, root, protection)
+            check = 'source_restricted'
+            try:
+                guard(source, root, protection)
+                if block_kind(source, protection.markers, descendants=True):
+                    raise SafetyError('来源含有受保护路径')
+                check = 'source_unavailable'
+                os.stat(source, follow_symlinks=False)
+                check = 'unit_unverified'
+                references.check_unit(source)
+                check = 'invalid_destination'
+                if op == 'move':
+                    guard(target, root, protection, allow_container=True)
+                else:
+                    rename_target(source, target, root, protection)
+            except (OSError, SafetyError) as exc:
+                raise WorkbenchError(check, index) from exc
             actions.append(dict(zip(ACTION_FIELDS, row)))
         plan = check_artifact_path(journal.state_dir / WORKBENCH_PLAN)
         data = encode_tsv(actions, ACTION_FIELDS)
@@ -1097,6 +1114,7 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
     page = render_page({'lang': lang, 'live': True, 'intervalMs': int(interval * 1000)})
     scan_lock = Lock()
     preview_lock = Lock()
+    draft_index = None
     latest = None
     refresh_at = 0.0
 
@@ -1132,8 +1150,8 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
         def log_message(self, *_):
             pass
 
-        def _send_security_headers(self, content_type, length=None):
-            self.send_response(200)
+        def _send_security_headers(self, content_type, length=None, *, status=200):
+            self.send_response(status)
             self.send_header('Content-Type', content_type + '; charset=utf-8')
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Referrer-Policy', 'same-origin')
@@ -1155,7 +1173,8 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
                 return
             feedback = self.path == page_path + 'feedback'
             preferences = self.path == page_path + 'preferences'
-            if not feedback and not preferences and self.path not in (page_path + 'workbench-actions', page_path + 'workbench-actions?lang=en',
+            draft = self.path == page_path + 'draft'
+            if not (feedback or preferences or draft) and self.path not in (page_path + 'workbench-actions', page_path + 'workbench-actions?lang=en',
                                  page_path + 'workbench-actions?lang=zh-CN'):
                 self.send_error(404)
                 return
@@ -1170,6 +1189,16 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
                 self.connection.settimeout(5)
                 rows = json.loads(self.rfile.read(length))
                 with preview_lock:
+                    if draft:
+                        try:
+                            result = plan_draft.update(journal, draft_index, rows, probe)
+                        except plan_draft.Conflict:
+                            self.send_error(409, 'Draft or plan changed')
+                            return
+                        body = json.dumps(result).encode('utf-8')
+                        self._send_security_headers('application/json', len(body))
+                        self.wfile.write(body)
+                        return
                     if preferences:
                         body = json.dumps(plan_preferences.update(journal, rows)).encode('utf-8')
                         self._send_security_headers('application/json', len(body))
@@ -1182,7 +1211,13 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
                         self._send_security_headers('application/json', len(body))
                         self.wfile.write(body)
                         return
-                    count = _submit_workbench(journal, rows, probe=probe)
+                    try:
+                        count = _submit_workbench(journal, rows, probe=probe)
+                    except WorkbenchError as exc:
+                        body = json.dumps({'error': exc.code, 'row': exc.row}).encode('utf-8')
+                        self._send_security_headers('application/json', len(body), status=400)
+                        self.wfile.write(body)
+                        return
                     preview = None
                     if not is_system_root(root):
                         locale = self.path.split('?lang=')[-1] if '?' in self.path else lang
@@ -1190,6 +1225,10 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
                             preview = _workbench_preview(journal, locale)
                         except (OSError, ValueError):
                             preview = None
+            except ConnectionError:
+                # The tab closed during a save. Do not send a second response.
+                self.close_connection = True
+                return
             except (OSError, ValueError, TypeError, RecursionError):
                 self.send_error(400, 'Could not save this draft')
                 return
@@ -1200,6 +1239,7 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
             self.wfile.write(body)
 
         def do_GET(self):
+            nonlocal draft_index
             if self.headers.get('Host') != f'127.0.0.1:{self.server.server_port}':
                 self.send_error(400)
                 return
@@ -1236,6 +1276,13 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
                     board['pendingGroups'] = sorted(pending_groups)
                     board['manualPreview'] = is_system_root(root)
                     board['rootPreferences'] = plan_preferences.load(journal)
+                    index = plan_draft.BoardIndex(board)
+                    try:
+                        board['draft'] = plan_draft.load(journal, index, probe)
+                    except (OSError, ValueError, RecursionError):
+                        # Leave the board usable without overwriting an unreadable draft.
+                        board['draft'] = None
+                    draft_index = index
                     locale = self.path.split('?lang=')[-1] if '?' in self.path else lang
                     body = render_html(root, board, lang=locale, live=True).encode('utf-8')
                 except (OSError, ValueError):

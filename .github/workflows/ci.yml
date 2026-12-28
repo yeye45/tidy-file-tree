@@ -28,7 +28,9 @@ jobs:
       - name: Run generated-board browser regression
         env:
           TIDY_FILE_TREE_BROWSER_USE_INSTALLED: '1'
-        run: python -B tests/run_ci.py -p test_browser_regression.py
+        run: |
+          python -B tests/run_ci.py -p test_browser_regression.py
+          python -B tests/run_ci.py -p test_plan_draft.py
 
   windows-cross-volume:
     # 这个 job 需要一块真实的第二个 NTFS 卷。

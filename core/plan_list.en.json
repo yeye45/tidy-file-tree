@@ -5,6 +5,8 @@
   "全部项目": "All items",
   "只修改这一项。需要 AI 重新判断时，反馈会包含所在分组。": "Edits affect only this item. A request for AI review includes its whole group.",
   "可加入草稿": "Suggested",
+  "批量采纳会跳过等待更新的 {count} 组。你仍可手动修改去向。": "Bulk acceptance skips groups awaiting an update ({count}). You can still edit destinations manually.",
+  "浏览器未保存反馈范围，刷新后请勿采纳旧建议。": "Your browser could not save the feedback scope. Avoid accepting old suggestions after a reload.",
   "已加入草稿": "In draft",
   "当前安排": "Current plan",
   "当前草稿": "Current draft",

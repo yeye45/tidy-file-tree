@@ -251,6 +251,19 @@ body:not(.summary-mode) #plan{display:none}
 .strategy .recommended{color:var(--ok);background:var(--ok-bg);padding:3px 8px;border-radius:8px}
 #overviewBody summary{margin:12px 0;color:var(--accent);cursor:pointer}
 .feedback-label{display:block;margin:14px 0 6px;font-weight:600}
+.feedback-scope{padding:12px 14px;margin:8px 0 14px;border:1px solid var(--line);border-radius:10px;background:var(--tint)}
+.scope-head,.plan-context{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.scope-head button{color:var(--accent);padding:4px 6px}
+.feedback-scope>ul,.feedback-scope-details{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:10px 0 0;padding:0;list-style:none;color:var(--muted);font-size:13px}
+.feedback-scope>ul b{display:block;font-size:20px;color:var(--ink);font-variant-numeric:tabular-nums}
+.feedback-scope-details{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
+.feedback-scope-detail{border-top:1px solid var(--line);color:var(--muted)}
+#overviewBody .feedback-scope-detail summary{margin:0;padding:9px 0;line-height:1.4}
+.feedback-scope-detail[open]{grid-column:1/-1}
+@media(max-width:540px){.feedback-scope>ul{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.feedback-scope-detail ul{display:block;margin-top:5px;max-height:150px;overflow:auto}
+.feedback-scope-detail li{margin:2px 0;overflow-wrap:anywhere}
+.feedback-scope-detail .feedback-scope-more{font-style:italic}
 #overviewBody #requestText{display:block;margin-top:6px;min-height:72px;resize:vertical;font-weight:400}
 #feedbackResult{color:var(--warn)}
 #branchDest,#branchSearch,#branchPick{display:block;box-sizing:border-box;width:100%;max-width:100%;margin:5px 0 12px;padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);font:inherit}
@@ -275,13 +288,30 @@ header:has(#saveState:not([hidden])){flex-wrap:wrap}
 .plan-wrap{padding-top:clamp(18px,3vw,34px)}
 .plan-context{color:var(--muted);font-weight:600;margin:0 0 12px}
 .plan-context span{margin:0 5px}
+.plan-context .ghost-btn{margin-left:10px;padding:4px 9px;font-size:12px;color:var(--accent);border:1px solid var(--line);border-radius:8px;background:var(--paper)}
 .plan-hero{padding:clamp(17px,3vw,26px);background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 22%,var(--paper));border-radius:16px}
 .plan-hero h2{margin:7px 0;font-size:clamp(21px,2.4vw,28px);line-height:1.35;letter-spacing:-.02em}
 .plan-hero .plan-actions{margin:16px 0 8px}
 .plan-hero .plan-actions button{padding:10px 16px;font-weight:600;border-radius:9px}
 .plan-hero p{color:var(--ink);line-height:1.6}
-.plan-hero .step-copy{color:var(--muted);font-size:13px;margin-bottom:0}
-.plan-state{color:var(--accent)}
+.plan-next{position:sticky;top:0;z-index:2;display:flex;align-items:baseline;gap:12px;background:var(--paper);padding:12px 15px;margin-bottom:14px;box-shadow:var(--shadow);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;line-height:1.55}
+.plan-next b{flex:none;color:var(--accent)}
+#plan{scroll-padding-top:88px}
+.plan-stage{display:flex;flex-wrap:wrap;gap:6px 10px;margin:0 0 14px;padding:0;list-style:none;color:var(--muted);font-size:13px}
+.plan-stage li+li:before{content:"›";color:var(--muted);margin-right:10px}
+.plan-stage [aria-current]{color:var(--accent);font-weight:700}
+.plan-state{display:block;color:var(--ok);font-size:13px;margin-top:12px}
+.plan-hero+.space-card{margin-top:18px}
+#helpDialog{width:min(590px,calc(100% - 22px));line-height:1.6}
+.help-steps{display:grid;gap:16px;margin:6px 0;padding-left:22px}
+.help-steps li{padding-left:4px}
+.help-steps li::marker{color:var(--accent);font-weight:700}
+.help-steps strong{display:block;margin-bottom:3px}
+.help-steps span{color:var(--muted)}
+.help-callout,#helpMode{margin-top:14px;padding:12px 14px;border-radius:10px;background:var(--warn-bg);color:var(--warn)}
+#helpMode{background:var(--tint);color:var(--ink)}
+@media(max-width:540px){.plan-next{font-size:13px;gap:8px;padding:9px 10px}.plan-stage{font-size:12px;gap:4px 6px}.plan-stage li+li:before{margin-right:6px}}
+@media(max-height:540px){.plan-next{position:static}}
 .plan-result:not(:empty){margin-top:12px;color:var(--ok);font-weight:600}
 .plan-hero .plan-alert{color:var(--danger);padding:8px}
 .plan-box .plan-menu{margin-bottom:0}
@@ -419,6 +449,20 @@ header:has(#saveState:not([hidden])){flex-wrap:wrap}
   <div class="dialog-body"><p data-i18n="以下目录因命中系统、工具链或保护标记而被自动排除，不参与移动与改名。">以下目录因命中系统、工具链或保护标记而被自动排除，不参与移动与改名。</p><ul id="protectedList"></ul></div>
   <div class="dialog-actions"><form method="dialog"><button data-i18n="关闭">关闭</button></form></div>
 </dialog>
+<dialog id="helpDialog" aria-labelledby="helpTitle">
+  <div class="dialog-head"><h2 id="helpTitle" data-i18n="工作台使用指导">工作台使用指导</h2></div>
+  <div class="dialog-body">
+    <ol class="help-steps">
+      <li><strong data-i18n="先核对范围">先核对范围</strong><span data-i18n="节点是方案中的来源，分组共享去向，整理单元是一起处理的项目。依据按页面上不同的判断说明计数。"></span>
+        <span data-i18n="从单项反馈会包含所在整组。从首页修改要求会覆盖整份方案。展开明细可核对名称。"></span></li>
+      <li><strong data-i18n="再调整草稿">再调整草稿</strong><span data-i18n="加入草稿只改变本地安排，可以撤销。此时不会移动文件。">加入草稿只改变本地安排，可以撤销。此时不会移动文件。</span></li>
+      <li><strong data-i18n="最后查看预演">最后查看预演</strong><span data-i18n="动作表列出草稿中的移动和改名。请在预演中核对每条新旧路径，确认无误后再回到对话授权执行。"></span></li>
+    </ol>
+    <div id="helpMode"></div>
+    <div class="help-callout" data-i18n="反馈更新前，相关旧建议会暂停批量采纳。">反馈更新前，相关旧建议会暂停批量采纳。</div>
+  </div>
+  <div class="dialog-actions"><form method="dialog"><button data-i18n="关闭">关闭</button></form></div>
+</dialog>
 <script>
 'use strict';
 const LIVE = __BOARD_LIVE__;
@@ -443,7 +487,7 @@ const customTargetsKey = 'tidy-file-tree-custom-targets-v1:' + DATA.root;
 const customTargets = new Set();
 const groups = DATA.nodes.flatMap(node => node.groups.map(group => {
   const id = JSON.stringify([node.id,group.id]);
-  const units = group.units.map(unit => ({...unit,key:JSON.stringify([id,unit.id])}));
+  const units = group.units.map(unit => ({...unit,key:LIVE ? unit.draftKey : JSON.stringify([id,unit.id])}));
   const origins = [...new Set(units.filter(u=>u.relative).map(u=>u.relative.split('/').slice(0,-1).join('/') || '.'))];
   const hay = [group.name, node.path, group.ai?.planningGroup, ...units.map(u => u.relative || u.label)].join('\n').toLocaleLowerCase();
   return {...group,id,node,units,origins,keys:units.length ? units.map(u => u.key) : [id],_hay:hay};
@@ -477,7 +521,8 @@ let focusWiresOnly = false;
 const undoStack = [], redoStack = [];
 
 function verified(g) {
-  return g.status === 'verified' && !g.keys.some(k => invalidatedPlaces.has(k));
+  return g.status === 'verified' && !pendingGroups.has(g.feedbackId)
+    && !g.keys.some(k => invalidatedPlaces.has(k));
 }
 function needsDecision(g) {
   if (g.status && !verified(g)) return true;
@@ -512,6 +557,7 @@ function parseCustomTargets(raw) {
 function customTargetPath(label) {
   if (typeof label !== 'string') return;
   const parts = label.split('/');
+  if (LIVE && (label.length > 512 || parts.some(p => p.length > 255 || /^(_organize|con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(\.|$)/i.test(p)))) return;
   if (!parts.length || parts.some(p => !p || p === '.' || p === '..' || /[\\/:*?"<>|\x00-\x1f]/.test(p) || /[ .]$/.test(p))) return;
   return DATA.root.replace(/[\\/]$/, '') + rootSep + parts.join(rootSep);
 }
@@ -526,7 +572,8 @@ function addCustomTargetPath(label) {
   }
   return path;
 }
-for (const label of readSetting(customTargetsKey, null, parseCustomTargets) ?? []) addCustomTargetPath(label);
+const savedTargets = LIVE ? DATA.draft?.customTargets : readSetting(customTargetsKey, null, parseCustomTargets);
+for (const label of savedTargets ?? []) addCustomTargetPath(label);
 function allowedAssignment(id,target) {
   const rename = renameChoices.get(id);
   return rename ? target === KEEP || Boolean(rename.token && target === rename.token) : targets.has(target);
@@ -534,7 +581,7 @@ function allowedAssignment(id,target) {
 // Small drafts retain the v2 format. After exceeding its quota this root stays
 // in IndexedDB so undo and later edits cannot resurrect an older small draft.
 const largeDraftMarker = 'indexeddb-v1';
-let largeDraft = readSetting(storageKey,null,raw=>raw === largeDraftMarker);
+let largeDraft = !LIVE && readSetting(storageKey,null,raw=>raw === largeDraftMarker);
 let database, pendingWrites = 0, storageWarning = '';
 function storageStatus(message) {
   storageWarning = message;
@@ -558,7 +605,11 @@ async function draftRecord(value) {
   });
 }
 let currentSavedPlaces;
-if (largeDraft) {
+if (LIVE) {
+  currentSavedPlaces = DATA.draft?.places ?? [];
+  if (!DATA.draft) storageStatus('无法读取此目录的草稿，已暂停自动保存。请先导出更改。');
+  else if (DATA.draft.skipped) storageStatus('部分草稿项目或目标已不可用，未恢复。请重新核对。');
+} else if (largeDraft) {
   storageStatus('正在恢复本地草稿…');
   try {
     currentSavedPlaces = await draftRecord();
@@ -659,11 +710,39 @@ function recommended(g) {
   return g && verified(g) && targets.has(g.suggest.target) ? g.suggest.target : null;
 }
 function unresolvedPlaces() {return [...invalidatedPlaces].filter(key => !places.has(key));}
+let liveWrites = Promise.resolve(), unsaved = false;
+async function saveLive(places, customTargets, reviewOnly) {
+  if (!DATA.draft) {
+    unsaved = true;
+    storageStatus('无法读取此目录的草稿，已暂停自动保存。请先导出更改。');
+    return;
+  }
+  try {
+    const response = await fetch('draft', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({revision:DATA.draft.revision,places,customTargets}),
+    });
+    if (response.status === 409) {
+      unsaved = true;
+      storageStatus('草稿或方案已在别处更新，本页更改未保存。请先导出，再刷新核对。');
+      return;
+    }
+    if (!response.ok) throw new Error();
+    const {revision} = await response.json();
+    if (!/^[a-f0-9]{64}$/.test(revision)) throw new Error();
+    DATA.draft.revision = revision;
+    unsaved = false;
+    if (pendingWrites === 1) storageStatus(reviewOnly ? '缺少已确认来源的安排仅保留在本页，其余草稿已保存。' : '');
+  } catch {
+    unsaved = true;
+    storageStatus('草稿未保存。请检查实时服务和目标目录，刷新前先导出更改。');
+  }
+}
 async function save() {
   updateHistoryButtons();
   const saved = [...places].map(([id,target]) => [id,target,sourceWitnesses.get(id) ?? null]);
   for (const id of unresolvedPlaces()) saved.push([id,null,null]);
-  if (!largeDraft) {
+  if (!LIVE && !largeDraft) {
     try {
       localStorage.setItem(storageKey,JSON.stringify(saved));
       storageStatus('');
@@ -674,6 +753,14 @@ async function save() {
   $('reviewButton').disabled = true;
   storageStatus('正在保存草稿…');
   try {
+    if (LIVE) {
+      const labels = [...customTargets];
+      // Serialize saves so each request uses the preceding response's revision.
+      const valid = saved.filter(([id,target,witness]) => witness || target === null);
+      liveWrites = liveWrites.then(() => saveLive(valid,labels,valid.length !== saved.length));
+      await liveWrites;
+      return;
+    }
     await draftRecord(saved);
     localStorage.setItem(storageKey,largeDraftMarker);
     if (pendingWrites === 1) storageStatus('');
@@ -687,7 +774,7 @@ async function save() {
   }
 }
 window.addEventListener('beforeunload',e=>{
-  if (pendingWrites) {e.preventDefault(); e.returnValue = true;}
+  if (pendingWrites || unsaved) {e.preventDefault(); e.returnValue = true;}
 });
 function snapshot() {undoStack.push([...places]); if (undoStack.length > 100) undoStack.shift(); redoStack.length=0; updateHistoryButtons();}
 function updateHistoryButtons() {$('undoButton').disabled=!undoStack.length; $('redoButton').disabled=!redoStack.length;}
@@ -717,6 +804,8 @@ function reason(g) {
   return rows.filter(([,value]) => value).map(([title,value]) => `<div><strong>${title}</strong>　${esc(value)}</div>`).join('');
 }
 function guidanceLine(g) {
+  if (g.status === 'verified' && pendingGroups.has(g.feedbackId))
+    return `<strong>${t('已提出修改要求，等待 AI 更新方案。')}</strong>`;
   if (g.rename) {
     const suggestion = g.rename.newName
       ? `<strong>${esc(t('建议改名：{before} → {after}',{before:g.name,after:g.rename.newName}))}</strong>` : '';
@@ -1171,14 +1260,16 @@ function jumpToTarget(dest) {
   }
 }
 function addCustomTarget(raw) {
-  const clean = raw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+  const relative = raw.trim().replace(/\\/g, '/');
+  const clean = LIVE ? relative : relative.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
   const fullPath = addCustomTargetPath(clean);
   if (!fullPath) {
     selectionNotice = t('目录名无效：不能包含 ..、冒号或非法符号');
     markActive();
     return;
   }
-  try { localStorage.setItem(customTargetsKey,JSON.stringify([...customTargets])); } catch (_) {}
+  if (LIVE) save();
+  else try { localStorage.setItem(customTargetsKey,JSON.stringify([...customTargets])); } catch (_) {}
   const parts = clean.split('/');
   if (parts.length > 1) openZones.add(parts[0]);
   renderRight();
@@ -1430,7 +1521,7 @@ $('left').addEventListener('click',event => {
     }
     if (button.dataset.action === 'apply-suggestion') {
       const g = byGroup.get(button.dataset.group);
-      if (g?.suggest.target) assign({group:g.id,unit:''}, g.suggest.target);
+      if (g?.batchEligible && recommended(g)) assign({group:g.id,unit:''}, g.suggest.target);
       return;
     }
     if (button.dataset.action === 'skip-next') {
@@ -1572,7 +1663,7 @@ function showReview() {
     $('reviewStatus').textContent = t('草稿里没有移动或改名，无需下载方案。');
   if (!r.conflicts.size && exportRows.length && DATA.manualPreview)
     $('reviewStatus').textContent = t('系统盘需要回到对话请 AI 预演，核对后再确认执行。');
-  if (DATA.pendingFeedback || offlineFeedback)
+  if (DATA.pendingFeedback || pendingGroups.size)
     $('reviewStatus').textContent += ' ' + t('注意，当前草稿还没有应用新反馈。');
   $('reviewConflicts').hidden = !r.conflicts.size;
   if (r.conflicts.size) {
@@ -1632,7 +1723,10 @@ function tsv(value) {
 }
 $('reviewButton').addEventListener('click',() => {
   showReview();
-  if (LIVE && exportRows.length) submitPreview();
+  if (LIVE && unsaved) {
+    $('submitStatus').hidden = false;
+    $('submitStatus').textContent = t(storageWarning);
+  } else if (LIVE && exportRows.length) submitPreview();
 });
 $('undoButton').addEventListener('click',()=>{if(undoStack.length) restore(undoStack.pop(),redoStack);});
 $('redoButton').addEventListener('click',()=>{if(redoStack.length) restore(redoStack.pop(),undoStack);});
@@ -1657,7 +1751,22 @@ async function submitPreview() {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(exportRows),
     });
-    if (!response.ok) throw new Error('Could not save the draft');
+    if (!response.ok) {
+      const problem = await response.json().catch(() => ({}));
+      const messages = {
+        source_restricted: '来源未通过保护检查，请核对整理范围和保护标记。',
+        source_unavailable: '无法读取来源，请检查文件是否已移走或访问权限是否变化。',
+        unit_unverified: '无法确认整理单元是否完整，请让 AI 复核绑定关系。',
+        invalid_destination: '目标路径或名称未通过检查，请修改去向或名称。',
+        recovery_required: '有操作尚未完成，请回到对话让 AI 检查恢复记录。',
+      };
+      const source = Number.isInteger(problem.row) ? exportRows[problem.row]?.[1] : '';
+      const message = response.status === 413 ? '动作表过大，请分批预演。'
+        : Object.hasOwn(messages,problem.error) ? messages[problem.error]
+        : '提交失败。检查进度页是否仍在运行，也可以下载动作表。';
+      status.textContent = (source ? source + ' · ' : '') + t(message);
+      return;
+    }
     const result = await response.json();
     if (DATA.manualPreview) {
       retry = false;
@@ -1726,6 +1835,7 @@ function applyLanguage(next) {
   refresh();
 }
 $('language').addEventListener('change', event => applyLanguage(event.target.value));
+restoreFeedback();
 applyLanguage(language);
 }
 startBoard();

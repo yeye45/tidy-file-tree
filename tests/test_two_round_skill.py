@@ -308,6 +308,48 @@ class TwoRoundSkill(unittest.TestCase):
         self.cli('--answers', str(self.answers), '--fresh')
         self.assertNotIn(question['question'], json.dumps(self.board(), ensure_ascii=False))
 
+    def test_feedback_out_is_utf8_scoped_and_only_replaces_the_same_request(self):
+        self.node('Guide')
+        self.node('Archive')
+        self.cli()
+        plan = self.state / 'decisions.json'
+        original = plan.read_bytes()
+        board = self.board()
+        card = next(g for n in board['nodes'] for g in n['groups'] if g['name'] == 'Guide')
+        reply = dict(version=1, kind='section', scope='文档', groups=[card['feedbackId']], text='保留原名')
+        offline = self.base / '反馈.json'
+        self.save(offline, reply)
+        journal = executor.Journal(self.root)
+        token = plan_feedback.save(journal, board, reply)
+        scoped = json.loads(self.cli('--feedback', token))
+        self.assertEqual([q['group'] for q in scoped['questions']], ['Guide'])
+        out = self.base / '局部任务.json'
+        for args in [('--feedback', token), ('--round-two', '--feedback', offline)]:
+            self.assertEqual(self.cli(*args, '--out', out), '')
+            raw = out.read_bytes().decode('utf-8')
+            self.assertIn(reply['text'], raw)
+            self.assertEqual(json.loads(raw), scoped)
+
+        full = self.base / 'full.json'
+        self.cli('--round-two', '--out', full)
+        other = plan_feedback.save(journal, board, {**reply, 'text': '重新命名'})
+        for args, target in [(('--feedback', token), full), (('--feedback', token), plan),
+                             (('--feedback', token), offline), (('--feedback', other), out),
+                             (('--round-two',), out)]:
+            with self.subTest(args=args, target=target):
+                before = target.read_bytes()
+                self.cli(*args, '--out', target, expected=2)
+                self.assertEqual(target.read_bytes(), before)
+
+        self.save(self.answers, [self.reply(scoped['questions'][0])])
+        unused = self.base / 'unused.json'
+        for args in [(), ('--round-two',), (token, '--fresh'), (token, '--need-ai'),
+                     (token, '--answers', self.answers)]:
+            with self.subTest(args=args):
+                self.cli('--feedback', *args, '--out', unused, expected=2)
+                self.assertFalse(unused.exists())
+        self.assertEqual(plan.read_bytes(), original)
+
     def test_feedback_replans_only_bound_groups_and_invalidates_prior_draft(self):
         self.node('Guide')
         self.node('Archive')

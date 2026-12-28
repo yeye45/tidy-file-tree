@@ -1,8 +1,39 @@
 // Embedded in the offline and live review boards. Group only by explicit paths and agent IDs.
-let planPage = 0, offlineFeedback = false;
+let planPage = 0, feedbackChannel, feedbackUnsaved = false;
 const pendingGroups = new Set(DATA.pendingGroups || []);
-function markRequested(spec) {
-  for (const id of spec.groups || groups.map(g=>g.feedbackId)) pendingGroups.add(id);
+const feedbackKey = 'tidy-file-tree-feedback-v1:' + DATA.planId;
+function includeRequested(ids) {
+  const requested = new Set(Array.isArray(ids) ? ids : []);
+  for (const g of groups) {
+    if (ids === 'all' || requested.has(g.feedbackId)) pendingGroups.add(g.feedbackId);
+  }
+}
+function restoreFeedback() {
+  if (!DATA.planId) return;
+  // Live reloads always use the server's current inbox. Offline requests belong
+  // only to this plan in this tab. Never store a request's text or choice here.
+  if (!LIVE) {
+    try { includeRequested(JSON.parse(sessionStorage.getItem(feedbackKey))); } catch {}
+  }
+  if (typeof BroadcastChannel === 'undefined') return;
+  try { feedbackChannel = new BroadcastChannel(feedbackKey); } catch { return; }
+  feedbackChannel.onmessage = ({data}) => markRequested(data,true);
+}
+function markRequested(ids='all', remote=false) {
+  const previous = pendingGroups.size;
+  includeRequested(ids);
+  if (remote && previous === pendingGroups.size) return;
+  if (!LIVE) {
+    const scope = pendingGroups.size === groups.length ? 'all' : [...pendingGroups];
+    try { sessionStorage.setItem(feedbackKey,JSON.stringify(scope)); }
+    catch { feedbackUnsaved = true; }
+  }
+  if (!remote) feedbackChannel?.postMessage(ids);
+  refresh();
+  if ($('overview').open) {
+    if ($('listRows')) showPlanList($('listMode').value,$('listSearch').value);
+    $('itemTarget')?.dispatchEvent(new Event('feedback'));
+  }
 }
 const inPlan = () => document.body.classList.contains('summary-mode');
 const number = n => n.toLocaleString(language);
@@ -89,7 +120,7 @@ function planSummary(batch) {
         if (g.ai?.example === true) section.examples.add(g);
       }
     }
-    if (!needsUser(g) && unavailable) {
+    if (!needsUser(g) && unavailable && !(g.status==='verified' && pendingGroups.has(g.feedbackId))) {
       unresolved.push(g);
     }
   }
@@ -110,7 +141,7 @@ function renderPlan(batch) {
   const count = n => `<span class="plan-count">${number(n)}</span>`;
   const folders = sectionPage.rows.map((d,i)=>`<button class="plan-row" data-section="${i}">
     ${d.folder ? '<span class="brand-icon" aria-hidden="true"></span>' : ''}
-    <strong>${esc(d.title)}</strong><span class="amount">${t('{count} 项',{count:number(d.rows.length)})}</span><span class="chev">›</span></button>`).join('');
+    <strong>${esc(d.title)}</strong><span class="amount">${d.rows.length===1 ? t('1 项') : t('{count} 项',{count:number(d.rows.length)})}</span><span class="chev">›</span></button>`).join('');
   const draft = plannedActions();
   const add = batch.reduce((n,g)=>n+g.keys.length,0);
   const keep = batch.reduce((n,g)=>n+(g.suggest.target===KEEP?g.keys.length:0),0);
@@ -121,6 +152,7 @@ function renderPlan(batch) {
     : draft.length ? t('草稿中有 {count} 项变动可以预演',{count:number(draft.length)})
     : totalChoices ? t('有 {count} 个问题可以由你决定',{count:number(s.questions.length)})
     : pending ? t('部分项目还需要核实')
+    : pendingGroups.size && unscheduled ? t('已提出修改要求，等待 AI 更新方案。')
     : s.kept ? t('本次安排全部保持原位') : t('暂时没有可用的整理建议');
   const summary = [];
   if (add) {
@@ -132,18 +164,28 @@ function renderPlan(batch) {
   const ready = !add && !draft.length && totalChoices && !currentConflicts.size;
   const choice = `<button id="choicesButton" class="${ready?'primary':'plan-choice'}">${t('查看 {n} 个问题，涉及 {groups} 组',{n:number(s.questions.length),groups:number(totalChoices)})} ›</button>`;
   const preview = draft.length ? t(DATA.manualPreview?'保存 {count} 项变动，交给 AI 预演':LIVE?'预演草稿中的 {count} 项变动':'核对并导出 {count} 项变动',{count:number(draft.length)}) : t('暂无需要预演的变动');
-  const advisory = pending || !groups.length ? t('缺少依据时，请回到对话让 AI 补充检查。') : '';
+  const next = currentConflicts.size ? '打开冲突清单，改选重复或重叠的路径。'
+    : pendingGroups.size || DATA.pendingFeedback ? (LIVE ? '回到对话让 AI 读取反馈，更新后刷新方案。' : '把反馈文件交给 AI，再打开更新后的方案。')
+    : unresolvedPlaces().length ? '核对失效的草稿项，重新选择去向。'
+    : add ? '先抽查建议去向，满意后加入草稿。'
+    : draft.length ? (DATA.manualPreview?'系统盘需要回到对话请 AI 预演，核对后再确认执行。':LIVE?'预演后请核对新旧路径，再回到对话确认执行。':'下载方案后请交给 AI 预演，核对后再确认执行。')
+    : totalChoices ? '逐个回答问题，也可以稍后再决定。'
+    : pending || !groups.length ? '缺少依据时，请回到对话让 AI 补充检查。'
+    : '无需执行。想更改安排时，打开「查看和修改去向」。';
   const adviceButton = followUps.length ? `<button id="spaceAdvice">${t('查看 {count} 条腾空间建议',{count:number(followUps.length)})}</button>` : '';
   const sizeButton = DATA.sizeReport ? `<button id="planSizes">${t('按体积查看')}</button>` : '';
   $('planContent').innerHTML = `
-    <div class="plan-context">${t(DATA.spaceGoal?'清理腾空间':'整理方案')} <span>·</span> ${t(LIVE?'本地实时服务':'离线方案')}</div>
-    ${DATA.spaceGoal ? spaceOverview(followUps,sizeButton+adviceButton) : ''}
-    ${DATA.pendingFeedback || offlineFeedback ? `<div class="feedback-banner" role="status">
+    <div class="plan-context"><div>${t(DATA.spaceGoal?'清理腾空间':'整理方案')} <span>·</span> ${t(LIVE?'本地实时服务':'离线方案')}</div>
+      <button id="helpButton" class="ghost-btn" type="button" aria-haspopup="dialog">${t('使用指导')} ›</button></div>
+    <div class="plan-next"><b>${t('下一步')}</b><span>${t(next)}</span></div>
+    ${DATA.pendingFeedback || pendingGroups.size ? `<div class="feedback-banner" role="status">
       ${LIVE ? t('存在待处理的反馈，当前显示的是提交反馈时的方案。') : t('已导出反馈，请把文件交给当前整理对话中的 AI。')}
+      ${t('批量采纳会跳过等待更新的 {count} 组。你仍可手动修改去向。',{count:number(pendingGroups.size)})}
       ${t('新要求尚未应用。请让 AI 更新方案，再核对已有草稿。')}
+      ${feedbackUnsaved ? t('浏览器未保存反馈范围，刷新后请勿采纳旧建议。') : ''}
       ${LIVE ? `<button id="refreshPlan">${t('刷新方案')}</button>` : ''}</div>` : ''}
     <section class="plan-hero" aria-labelledby="planTitle">
-      <strong class="plan-state">${t('编辑和预演都不会移动文件')}</strong>
+      <ol class="plan-stage" aria-label="${esc(t('当前流程'))}"><li>${t('识别')}</li><li aria-current="step">${t('核对草稿')}</li><li>${t('预演')}</li><li>${t('确认执行')}</li></ol>
       <h2 id="planTitle">${headline}</h2>
       ${summary.length ? `<p>${summary.join(' · ')}</p>` : ''}
       ${currentConflicts.size ? `<button id="planConflict" class="plan-alert">${t('存在 {count} 处路径冲突',{count:currentConflicts.size})}</button>` : ''}
@@ -154,10 +196,10 @@ function renderPlan(batch) {
         <button id="planReview" class="${!add && draft.length?'primary':''}" ${pendingWrites || !draft.length || currentConflicts.size ? 'disabled' : ''} ${!draft.length?'hidden':''}>${preview}</button>
         ${groups.length ? `<button id="planList">${t('查看和修改去向')}</button>` : ''}
       </div>
-      <p class="step-copy">${add ? t('加入后可以撤销。只预演草稿中的移动和改名，执行前还需确认。') :
-        draft.length ? t(DATA.manualPreview?'系统盘需要回到对话请 AI 预演，核对后再确认执行。':LIVE?'预演后请核对新旧路径，再回到对话确认执行。':'下载方案后请交给 AI 预演，核对后再确认执行。') : advisory}</p>
+      <strong class="plan-state">${t('编辑和预演都不会移动文件')}</strong>
       <div role="status" class="plan-result">${esc(selectionNotice)}</div>
     </section>
+    ${DATA.spaceGoal ? spaceOverview(followUps,sizeButton+adviceButton) : ''}
     <div class="plan-grid">
       <section class="plan-box destinations"><h3>${t('预计去向')}</h3>
         <p>${t('按顶层目录查看。草稿优先，其余显示可采纳的建议。')}</p>
@@ -205,6 +247,7 @@ function renderPlan(batch) {
       case 'choicesButton': return showChoices(s.questions);
       case 'allNotes': return showRows(t('AI 整理思路'),s.notes,n=>`<p>${esc(n)}</p>`);
       case 'changeRequest': return requestChange();
+      case 'helpButton': return showGuide();
     }
   };
 }
@@ -315,6 +358,37 @@ function exampleTree(paths) {
   }
   return lines(tree);
 }
+function showGuide() {
+  $('helpMode').textContent = t(!LIVE ? '离线草稿保存在浏览器。下载反馈或动作表后，把文件交给当前对话中的 AI。'
+    : DATA.manualPreview ? '系统盘方案先在本机保存动作表，再回到对话让 AI 生成预演。'
+    : '实时草稿保存在本机。提交反馈后，请在当前对话中让 AI 读取并更新方案。');
+  $('helpDialog').showModal();
+  $('helpDialog').querySelector('.dialog-body').scrollTop = 0;
+}
+function feedbackScopeSummary(spec) {
+  const ids = new Set(spec.groups);
+  const selected = spec.kind === 'plan' ? groups : groups.filter(g => ids.has(g.feedbackId));
+  const nodeNames = [...new Map(selected.map(g => [g.node.id, g.node.name || g.node.path])).values()];
+  const groupNames = selected.map(g => g.name || sourceTitle(g));
+  const unitNames = selected.flatMap(g => g.units.map(u => u.relative || u.label));
+  // Only describe evidence already visible on this board.
+  const evidenceNames = [...new Set(selected.flatMap(g => [
+    ...(g.suggest.evidence || []), g.ai?.verification?.findings,
+    ...(g.roundOne || []).flatMap(item => [item.probe?.unit_why, item.evidence?.reason, item.evidence?.verified_by])
+  ]).filter(v => typeof v === 'string' && v.trim()))];
+  const details = (label, values) => {
+    const shown = values.slice(0,8).map(value => `<li>${esc(value)}</li>`).join('');
+    const more = values.length > 8 ? `<li class="feedback-scope-more">${t('还有 {count} 项',{count:number(values.length-8)})}</li>` : '';
+    return `<details class="feedback-scope-detail"><summary>${t('查看{label}明细',{label})} · ${number(values.length)}</summary><ul>${shown || `<li>${t('暂无明细')}</li>`}${more}</ul></details>`;
+  };
+  return `<section class="feedback-scope" id="feedbackScope" aria-labelledby="feedbackScopeTitle">
+    <div class="scope-head"><strong id="feedbackScopeTitle">${t('本次反馈范围')}</strong>
+      <button type="button" class="ghost-btn" id="scopeHelp" aria-haspopup="dialog">${t('范围怎么算？')}</button></div>
+    <ul>${[[nodeNames,'节点'],[groupNames,'分组'],[unitNames,'整理单元'],[evidenceNames,'观察依据']].map(
+      ([items,label])=>`<li>${t(label)} <b>${number(items.length)}</b></li>`).join('')}</ul>
+    <div class="feedback-scope-details">${details(t('节点'),nodeNames)}${details(t('分组'),groupNames)}${details(t('整理单元'),unitNames)}${details(t('观察依据'),evidenceNames)}</div>
+  </section>`;
+}
 function feedbackForm(options=[]) {
   const cards = options.map((option,i)=>`<label class="strategy">
     <span><input type="radio" name="strategy" value="${i}"> <strong>${esc(option.label)}</strong>
@@ -336,6 +410,8 @@ function feedbackForm(options=[]) {
 }
 function bindFeedback(spec, title, options=[]) {
   const form = $('feedbackForm'), field = $('requestText'), result = $('feedbackResult');
+  form.insertAdjacentHTML('afterbegin', feedbackScopeSummary(spec));
+  $('scopeHelp').onclick = showGuide;
   const selected = () => {
     const value = form.querySelector('input:checked')?.value;
     return value ? Number(value) : null;
@@ -371,9 +447,7 @@ function bindFeedback(spec, title, options=[]) {
     const body = JSON.stringify(data);
     if (!LIVE) {
       download('tidy-file-tree-feedback.json',body,'application/json');
-      offlineFeedback = true;
-      markRequested(data);
-      refresh();
+      markRequested(data.groups ?? 'all');
       result.textContent = t('已导出反馈，草稿和文件保持不变。');
       return;
     }
@@ -385,8 +459,7 @@ function bindFeedback(spec, title, options=[]) {
       if (!response.ok) throw new Error();
       const {id} = await response.json();
       if (!/^[a-f0-9]{64}$/.test(id)) throw new Error();
-      DATA.pendingFeedback = true;
-      markRequested(data);
+      markRequested(data.groups ?? 'all');
       if (form.isConnected) {
         form.replaceChildren();
         const notice = document.createElement('p');
@@ -401,7 +474,6 @@ function bindFeedback(spec, title, options=[]) {
           form.append(remember);
         }
       }
-      refresh();
     } catch {
       submit.disabled = false;
       result.textContent = t('保存失败。请检查本地服务和方案是否过期，刷新前可先复制要求。');
@@ -412,7 +484,7 @@ function requestChange(section) {
   const title = section?.title || t('整个方案');
   const scope = section ? [...new Set(section.rows.map(r=>r.g.feedbackId))] : null;
   const spec = section ? {kind:'section',scope:title,groups:scope} : {kind:'plan',scope:DATA.planId};
-  openOverview(t('修改整理要求'),`<h3>${esc(title)} · ${t('{count} 组',{count:scope?.length ?? groups.length})}</h3>${feedbackForm()}`);
+  openOverview(t('修改整理要求'),`<h3>${esc(title)}</h3>${feedbackForm()}`);
   bindFeedback(spec,title);
   $('requestText').focus();
 }
@@ -421,6 +493,8 @@ function showChoices(questions) {
     const {title,groups:list,topic} = questions[pos];
     const selected = list[0];
     const options = topic?.options || [];
+    const spec = {kind:'question',scope:topic?.id || selected.feedbackId,groups:list.map(g=>g.feedbackId)};
+    if (!topic && selected.reviewQuestion) Object.assign(spec,{kind:'section',scope:title});
     const multiple = list.length > 1;
     const canAssign = list.every(g=>!g.rename && !state(g).count && g.units.length && g.units.every(u=>u.source && u.sourceWitness));
     const details = multiple ? list.slice(0,3).map(g=>esc(sourceTitle(g))).join(' · ') + (list.length>3?' …':'') :
@@ -442,8 +516,6 @@ function showChoices(questions) {
       </div><p id="choiceError" role="alert"></p></details>
       ${options.length ? '' : `<details><summary>${t('填写要求，交给 Agent 重新规划')}</summary>${feedbackForm()}</details>`}
       ${pageSlice(questions,pos,1).nav}`);
-    const spec = {kind:'question',scope:topic?.id || selected.feedbackId,groups:list.map(g=>g.feedbackId)};
-    if (!topic && selected.reviewQuestion) Object.assign(spec,{kind:'section',scope:title});
     bindFeedback(spec,title,options);
     $('deferChoice').onclick = () => {
       if (pos+1<questions.length) draw(pos+1);

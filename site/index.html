@@ -16,6 +16,7 @@
     <nav aria-label="主导航">
       <a href="#workflow">整理流程</a>
       <a href="#start">快速开始</a>
+      <a href="help.html">使用指导</a>
       <a href="https://github.com/yeye45/tidy-file-tree">GitHub</a>
       <a class="lang" href="en.html" hreflang="en" lang="en">English</a>
     </nav>
@@ -25,27 +26,29 @@
     <section class="hero" aria-labelledby="main-title">
       <div class="hero-copy">
         <h1 id="main-title">先看方案，<br><span>再整理文件</span></h1>
-        <p>按目录结构判断哪些文件该一起处理。在工作台连线确认去向，再预演移动和改名。</p>
+        <p>让 AI 找出需要放在一起的文件，再由你核对去向。编辑草稿和预演都不会移动文件。</p>
         <div class="hero-actions">
           <a class="primary" href="#demo">试用样本</a>
           <a href="#start">安装</a>
+          <a href="help.html#first">第一次使用</a>
         </div>
       </div>
       <figure class="preview">
-        <a href="assets/board-zh.png"><img src="assets/board-zh.png" width="1280" height="740"
-          alt="TidyFileTree 中文工作台。工作坊录屏连到学习资料，剧集连到影视，游戏目录保持原位。"></a>
-        <figcaption>连线工作台 · 虚构样本，点开可看大图</figcaption>
+        <a href="assets/board-zh.png"><img src="assets/board-zh.png" width="1080" height="940"
+          alt="工作台提示先抽查去向。建议将 6 项移入学习资料、视频和软件安装包，另 1 项保持原位。"></a>
+        <figcaption>整理方案 · 虚构样本，点开可看大图</figcaption>
       </figure>
     </section>
 
     <section class="section" id="workflow" aria-labelledby="workflow-title">
       <h2 id="workflow-title">从目录结构到整理清单</h2>
       <ol class="workflow">
-        <li><h3>找出该放在一起的文件</h3><p>扫描目录结构和编号线索。AI 代理可以据此核对剧集顺序，或判断程序和运行资源是否应该一起保留。</p></li>
-        <li><h3>连线确认去向</h3><p>在浏览器里查看分组和依据。把整组或单个文件连到目标文件夹，也可以选「保持原位」。</p></li>
-        <li><h3>预演后执行</h3><p>下载动作表，先核对源和目标，再用同一份预演清单执行。整理日志可供撤销和中断恢复。</p></li>
+        <li><h3>让 AI 规划</h3><p>告诉 AI 要整理哪个目录，哪些文件不能动。AI 先识别需要一起处理的文件，再为整批文件规划去向。</p></li>
+        <li><h3>核对草稿</h3><p>先看「预计去向」，再点「查看和修改去向」调整个别项目。整组都需要重排时，向 AI 提交反馈。</p></li>
+        <li><h3>预演后确认</h3><p>逐项检查新旧路径。满意后回到对话确认执行。若修改了草稿，先重新预演。</p></li>
       </ol>
-      <a class="text-link" href="https://github.com/yeye45/tidy-file-tree/blob/main/FLOW.md">查看完整流程</a>
+      <a class="text-link" href="help.html#first">复制第一次整理的示例要求 →</a>
+      <aside class="safety-note"><strong>编辑和预演不会移动文件。</strong><span>真实文件变化只会发生在你核对预演并明确确认执行之后。</span></aside>
     </section>
 
     <section class="section" id="start" aria-labelledby="start-title">
@@ -87,6 +90,7 @@ tidy-file-tree ui (Join-Path $demo.FullName "root") --open</code></pre>
     <div class="footer-links">
       <a href="https://github.com/yeye45/tidy-file-tree#readme">项目说明</a>
       <a href="https://github.com/yeye45/tidy-file-tree/issues">反馈问题</a>
+      <a href="help.html">使用指导</a>
     </div>
   </footer>
 </body>

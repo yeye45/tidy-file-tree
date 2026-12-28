@@ -93,7 +93,7 @@ function editStructure(section) {
       return;
     }
     if (added.size) {
-      try {localStorage.setItem(customTargetsKey,JSON.stringify([...new Set([...customTargets,...added.values()])]))}
+      try {if (!LIVE) localStorage.setItem(customTargetsKey,JSON.stringify([...new Set([...customTargets,...added.values()])]))}
       catch {preview.textContent = t('无法保存新目标，请检查浏览器存储。'); return;}
       for (const after of added.values()) addCustomTargetPath(after);
     }

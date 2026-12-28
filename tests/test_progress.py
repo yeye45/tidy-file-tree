@@ -287,6 +287,40 @@ class ProgressDashboardTests(unittest.TestCase):
         content = out_html.read_text(encoding='utf-8')
         self.assertIn('"live": false', content)
 
+    def test_workbench_rejections_identify_check_and_row_without_exposing_paths(self):
+        source = self.root / 'sample.txt'
+        source.touch()
+        valid = ['rename', str(source), 'final.txt', 'test']
+        server, url = progress.make_server(self.root)
+        with server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            conn = HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+            parts = urlsplit(url)
+
+            def rejected(rows, code, row):
+                conn.request('POST', parts.path + 'workbench-actions', json.dumps(rows),
+                             {'Origin': 'http://' + parts.netloc, 'Content-Type': 'application/json'})
+                response = conn.getresponse()
+                self.assertEqual(response.status, 400)
+                self.assertEqual(response.getheader('Cache-Control'), 'no-store')
+                self.assertEqual(json.load(response), {'error': code, 'row': row})
+
+            try:
+                rejected([valid, ['rename', str(self.root / 'missing'), 'x', 'test']], 'source_unavailable', 1)
+                rejected([['rename', str(self.workspace), 'x', 'test']], 'source_restricted', 0)
+                rejected([['rename', str(source), '../x', 'test']], 'invalid_destination', 0)
+                with patch.object(executor.ReferenceIndex, 'check_unit', side_effect=executor.SafetyError('test')):
+                    rejected([valid], 'unit_unverified', 0)
+                with patch.object(executor.Journal, 'unresolved', return_value=True):
+                    rejected([valid], 'recovery_required', None)
+                self.assertFalse((self.root / '_organize' / executor.WORKBENCH_PLAN).exists())
+                self.assertTrue(source.is_file())
+            finally:
+                conn.close()
+                server.shutdown()
+                worker.join()
+
     def test_empty_decisions_does_not_jump_to_s4(self):
         (self.root / 'Downloads').mkdir()
         org = self.root / '_organize'

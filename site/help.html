@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="TidyFileTree 使用指导，说明识别、工作台、反馈、预演和执行的完整流程。">
+  <title>TidyFileTree · 使用指导</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="assets/favicon.png">
+  <link rel="alternate" hreflang="en" href="help.en.html"><link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body class="guide-page">
+  <header class="wrap topbar">
+    <a class="wordmark" href="index.html"><img src="assets/project-icon.webp" width="36" height="36" alt="">TidyFileTree</a>
+    <nav aria-label="主导航"><a href="index.html#workflow">整理流程</a><a href="index.html#start">快速开始</a><a href="help.en.html" class="lang" lang="en">English</a><a href="https://github.com/yeye45/tidy-file-tree">GitHub</a></nav>
+  </header>
+  <main class="wrap">
+    <section class="hero" aria-labelledby="guide-title">
+      <div class="hero-copy">
+        <h1 id="guide-title">第一次整理，<span>从哪里开始？</span></h1>
+        <p>把目录和要求告诉 AI。先看它建议怎么放，再决定是否移动文件。</p>
+        <nav class="hero-actions" aria-label="指导目录">
+          <a class="primary" href="#first">开始整理</a><a href="#steps-title">查看流程</a>
+          <a href="#modes-title">保存和导出</a><a href="#faq">常见问题</a>
+        </nav>
+      </div>
+    </section>
+    <section class="section" id="first" aria-labelledby="request-title">
+      <h2 id="request-title">把这段话发给 AI</h2>
+      <p>先让能访问本地目录的助手加载 TidyFileTree Skill。把示例路径换成你的目录，按需改写要求。还没安装时可以先<a href="index.html#start">试用样本</a>。</p>
+      <div class="terminal">
+        <div class="terminal-header"><span>示例对话</span><button type="button" class="copy" hidden data-copied="已复制" data-selected="文字已选中，请按 Ctrl+C 或 ⌘C。">复制要求</button></div>
+        <pre><code>请用 TidyFileTree 整理 D:\下载。保留安装包，不动「工作中」目录。先识别需要一起保留的文件，再规划去向。请打开进度页和工作台，等我核对预演后再执行。</code></pre>
+        <span class="copy-status" role="status"></span>
+      </div>
+    </section>
+    <section class="section" aria-labelledby="steps-title"><h2 id="steps-title">六步完成一次整理</h2><div class="guide-grid">
+      <article class="guide-card"><h3>1. 让 AI 识别</h3><p>AI 根据目录结构、名称和已核实的整理单元提出分组和去向。此时只产生判断和依据。</p></article>
+      <article class="guide-card"><h3>2. 查看进度页</h3><p>进度页告诉你当前阶段、已生成的产物和下一步。没有需要你处理的项目时，继续等待或让 AI 完成当前阶段。</p></article>
+      <article class="guide-card"><h3>3. 打开工作台</h3><p>查看节点、分组、单元、依据和建议去向。范围摘要会在提交反馈前列出受影响对象。</p></article>
+      <article class="guide-card"><h3>4. 调整或反馈</h3><p>点「查看和修改去向」调整单项。想让 AI 重排时，先看反馈范围，再提交要求。回到对话让 AI 读取反馈，更新后重新核对草稿。</p></article>
+      <article class="guide-card"><h3>5. 查看预演</h3><p>预演逐项核对来源身份、目标路径和保护规则。预演结果显示预计会移动或改名的项目。</p></article>
+      <article class="guide-card"><h3>6. 确认执行</h3><p>只有你确认同一份动作表和预演清单后，文件才会改变。日志支持撤销和中断恢复。</p></article>
+    </div></section>
+    <section class="section" aria-labelledby="meaning-title"><h2 id="meaning-title">页面上的几个名称</h2><div class="guide-grid">
+      <article class="guide-card"><h3>草稿</h3><p>工作台中当前准备好的去向。可以撤销，可以继续编辑，保存草稿本身不会移动文件。</p></article>
+      <article class="guide-card"><h3>反馈</h3><p>告诉 AI 哪个范围需要重新判断。局部反馈只影响列出的节点和分组，全量反馈影响整份方案。</p></article>
+      <article class="guide-card"><h3>动作表</h3><p>工作台把草稿中的移动和改名列成表。预演会生成与这张表对应的清单。若改了动作、来源或目标，先重新预演。</p></article>
+    </div></section>
+    <section class="section"><div class="guide-callout"><h2>安全边界</h2><p><strong>编辑和预演不会移动文件。</strong>真实变化只发生在执行命令经过保护检查、来源核对和你的明确确认之后。</p></div></section>
+    <section class="section" aria-labelledby="modes-title"><h2 id="modes-title">实时模式和离线模式</h2><div class="guide-grid">
+      <article class="guide-card"><h3>实时模式</h3><ul><li>工作台草稿保存在整理目录的状态目录。</li><li>刷新后会重新核对来源和目标。</li><li>反馈直接保存到本地服务。</li></ul></article>
+      <article class="guide-card"><h3>离线模式</h3><ul><li>打开导出的 HTML，草稿保存在当前浏览器。</li><li>把下载的反馈文件或动作表交给当前对话中的 AI。</li><li>收到新版方案后打开新文件，旧页面不会自动更新。</li></ul></article>
+      <article class="guide-card"><h3>遇到异常</h3><ul><li>先看页面给出的检查项和行号。</li><li>来源变化后重新核对方案。</li><li>执行中断时回到整理根目录运行恢复流程。</li></ul></article>
+    </div></section>
+    <section class="section" id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">常见问题</h2>
+      <details><summary>为什么我只选了一个文件，反馈却涉及整组？</summary>
+        <p>节点表示方案中的来源，分组里的整理单元共享去向。一个单元可能包含多个需要一起保留的文件。依据列出不同的判断说明。从单项发起反馈会请 AI 复核整组。只想改这一项时，直接改去向并更新草稿。</p></details>
+      <details><summary>为什么部分建议无法加入草稿？</summary>
+        <p>等待 AI 更新的组会暂时跳过。来源变化时，请让 AI 重新核实。系统、工具链和用户指定的受保护项目会留在原处。Python 工具检查路径、保护规则和来源是否仍有效，AI 负责判断文件关系与去向。</p></details>
+      <details><summary>系统盘只保存了动作表，怎么查看预演？</summary>
+        <p>以系统盘根目录为范围时，回到当前对话让 AI 用保存的动作表生成预演。检查被拦截的项目、文件名和最终路径，再决定是否执行。</p></details>
+      <details><summary>为什么移动文件后没有腾出空间？</summary>
+        <p>同一卷内移动释放 0 字节。可用「按体积查看」找出大项。清缓存、运行项目清理工具或跨盘归档都需要单独核对和确认。</p></details>
+    </section>
+  </main>
+  <footer class="wrap footer"><span>TidyFileTree · <a href="https://github.com/yeye45/tidy-file-tree/blob/main/LICENSE">MIT-NC</a></span><div class="footer-links"><a href="index.html">返回首页</a><a href="https://github.com/yeye45/tidy-file-tree/issues">反馈问题</a></div></footer>
+</body>
+</html>

@@ -198,6 +198,10 @@ tr:hover td{background:var(--surface-2)}
 #journey .bar{display:none;grid-column:2/-1}
 #journey :is(.active,.issue) .bar{display:block}
 #journey .wait{color:var(--muted)}
+.quick-guide{margin:0 0 16px;border:1px solid var(--border);border-radius:12px;background:var(--surface);overflow:hidden}
+.quick-guide summary{cursor:pointer;padding:11px 14px;color:var(--accent);font-size:14px;font-weight:650}
+.quick-guide ol{margin:0;padding:0 22px 14px 34px;color:var(--muted);font-size:13px;line-height:1.7}
+.quick-guide li+li{margin-top:4px}
 @media(max-width:600px){
   .summary-card{grid-template-columns:minmax(0,1fr);padding:14px;gap:10px}
   #journey .step{grid-template-columns:90px minmax(0,1fr);gap:4px 14px;padding:12px}
@@ -233,6 +237,10 @@ tr:hover td{background:var(--surface-2)}
   </header>
 
   <section id="nextStepBanner" class="summary-card" role="status" aria-live="polite" hidden></section>
+  <details class="quick-guide" id="quickGuide">
+    <summary id="quickGuideTitle"></summary>
+    <ol><li id="quickGuide1"></li><li id="quickGuide2"></li><li id="quickGuide3"></li></ol>
+  </details>
   <div id="quarantineBanner" class="banner warn" hidden></div>
 
   <section id="journey" class="stepper"></section>
@@ -317,6 +325,10 @@ try {
 } catch (_) {}
 
 const dict = {
+  quickGuideTitle:['第一次使用？查看三步指导','First time here? Read the three-step guide'],
+  quickGuide1:['先看当前阶段和下一步。AI 负责识别和规划，你可以在工作台核对去向。','Read the current stage and next step. AI identifies and plans, while you review destinations in the workbench.'],
+  quickGuide2:['加入草稿、提交反馈和查看预演都不会移动文件。反馈更新前，相关旧建议会暂停批量采纳。','Draft edits, feedback, and previews do not move files. Old suggestions in the requested scope stay paused until the plan is updated.'],
+  quickGuide3:['核对预演中的来源和目标后，再明确确认执行。执行中断时先查看历史和恢复提示。','Check sources and destinations in the preview before confirming execution. Review history and recovery guidance after an interruption.'],
   title: ['整理实时进度', 'Live Organization Progress'], snapshotTitle:['整理进度','Organization progress'],
   sysBadge: ['系统盘模式 · 外置状态', 'System Drive · External State'],
   working: ['最近有更新', 'Recent update'],
@@ -533,6 +545,7 @@ function renderNextStep(step) {
 
 function render() {
   document.documentElement.lang = lang;
+  for (const id of ['quickGuideTitle','quickGuide1','quickGuide2','quickGuide3']) $(id).textContent = t(id);
   /*REPORT_LANGUAGE*/
   $('langSelect').value = lang;
   document.title = $('pageTitle').textContent = t(cfg.live ? 'title' : 'snapshotTitle');

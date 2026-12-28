@@ -46,8 +46,8 @@ function editItem({g,u,saved,dest,name,location}, back) {
   const movable = !!(u.source && u.sourceWitness && !g.rename);
   const renaming = g.rename && renameChoices.get(u.key)?.token;
   openOverview(t('修改去向'),`<button class="ghost-btn" id="listBack">‹ ${t('返回列表')}</button>
-    <h3>${esc(name)}</h3><p>${esc(u.source || name)}</p><p>${guidanceLine(g)}</p>
-    <p>${t(saved?'当前草稿':'当前安排')} · <strong>${esc(location)}</strong></p>
+    <h3>${esc(name)}</h3><p>${esc(u.source || name)}</p><p id="itemGuidance">${guidanceLine(g)}</p>
+    <p>${t(saved?'当前草稿':'当前安排')} · <strong id="itemLocation">${esc(location)}</strong></p>
     <p>${t('只修改这一项。需要 AI 重新判断时，反馈会包含所在分组。')}</p>
     ${movable ? `<div class="plan-menu"><input type="search" id="itemSearch" aria-label="${t('搜索目标')}" placeholder="${t('搜索目标')}">
       <select id="itemTarget" aria-label="${t('目标目录')}"></select></div>
@@ -77,6 +77,15 @@ function editItem({g,u,saved,dest,name,location}, back) {
       $('itemApply').disabled = !select.value;
     };
     $('itemSearch').oninput = populate;
+    select.addEventListener('feedback', () => {
+      if (!pendingGroups.has(g.feedbackId)) return;
+      $('itemGuidance').innerHTML = guidanceLine(g);
+      if (saved || !dest) return;
+      // Do not leave the superseded suggestion preselected in an open editor.
+      if (select.value === dest) { select.value = ''; select.onchange(); }
+      dest = null;
+      $('itemLocation').textContent = t('暂不处理');
+    });
     populate();
   }
   function commit(target) {
@@ -98,7 +107,7 @@ function editItem({g,u,saved,dest,name,location}, back) {
       finally {if (addition) targets.delete(target);}
       if (conflict) {error.textContent=t('此更正会产生路径冲突。'); return;}
       if (addition) {
-        try {localStorage.setItem(customTargetsKey,JSON.stringify([...customTargets,addition]));}
+        try {if (!LIVE) localStorage.setItem(customTargetsKey,JSON.stringify([...customTargets,addition]));}
         catch {error.textContent=t('无法保存新目录，请检查浏览器存储设置。'); return;}
         addCustomTargetPath(addition);
       }

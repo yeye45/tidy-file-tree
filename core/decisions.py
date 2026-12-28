@@ -2261,8 +2261,12 @@ def main():
             import plan_feedback
             from executor import Journal
             from ui import board_for_root
-            if args.fresh or args.need_ai or args.out or (args.answers and (args.round_two or args.feedback == 'list')):
-                ap.error('--feedback 使用当前方案，不能混用全量刷新或其他输出')
+            if args.fresh or args.need_ai:
+                ap.error('--feedback 使用当前方案，不能搭配 --fresh 或 --need-ai')
+            if args.feedback == 'list' and (args.out or args.round_two or args.answers):
+                ap.error('请指定 --feedback ID 或文件后再导出任务或回填回答')
+            if args.answers and (args.out or args.round_two):
+                ap.error('局部回填 --answers 不能搭配 --out 或 --round-two')
             journal = Journal(args.root, allow_system_drive=args.allow_system_drive)
             board = board_for_root(journal, probe=args.probe, sizes=False)
             if args.feedback == 'list':
@@ -2350,10 +2354,11 @@ def main():
             def owns_packet(path):
                 try:
                     old = json.loads(path.read_bytes().decode("utf-8"))
-                except ValueError:
+                except (ValueError, RecursionError):
                     return False
                 return (isinstance(old, dict) and old.get("root") == packet["root"]
-                        and old.keys() == packet.keys() and isinstance(old.get("questions"), list))
+                        and old.keys() == packet.keys() and isinstance(old.get("questions"), list)
+                        and old.get("feedback") == packet.get("feedback"))
             try:
                 write_artifact(args.out, payload.encode("utf-8"), owns_existing=owns_packet)
             except (OSError, ValueError) as exc:

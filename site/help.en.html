@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="TidyFileTree user guide for identification, review, feedback, preview, and execution.">
+  <title>TidyFileTree · User guide</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="assets/favicon.png">
+  <link rel="alternate" hreflang="zh-CN" href="help.html"><link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body class="guide-page">
+  <header class="wrap topbar">
+    <a class="wordmark" href="en.html"><img src="assets/project-icon.webp" width="36" height="36" alt="">TidyFileTree</a>
+    <nav aria-label="Main navigation"><a href="en.html#workflow">Workflow</a><a href="en.html#start">Quick start</a><a href="help.html" class="lang" lang="zh-CN">简体中文</a><a href="https://github.com/yeye45/tidy-file-tree">GitHub</a></nav>
+  </header>
+  <main class="wrap">
+    <section class="hero" aria-labelledby="guide-title">
+      <div class="hero-copy">
+        <h1 id="guide-title">Organize <span>your first folder</span></h1>
+        <p>Tell your AI assistant which folder to review. Check its suggestions before deciding what to move.</p>
+        <nav class="hero-actions" aria-label="Guide sections">
+          <a class="primary" href="#first">Get started</a><a href="#steps-title">Workflow</a>
+          <a href="#modes-title">Save and export</a><a href="#faq">Common questions</a>
+        </nav>
+      </div>
+    </section>
+    <section class="section" id="first" aria-labelledby="request-title">
+      <h2 id="request-title">Ask your AI assistant</h2>
+      <p>Load the TidyFileTree Skill in an assistant with local folder access. Replace the sample path and adjust the instructions. You can also <a href="en.html#start">start with the demo</a>.</p>
+      <div class="terminal">
+        <div class="terminal-header"><span>Sample message</span><button type="button" class="copy" hidden data-copied="Copied" data-selected="Text selected. Press Ctrl+C or ⌘C.">Copy request</button></div>
+        <pre><code>Use TidyFileTree to organize D:\Downloads. Keep installers and leave the Work in progress folder alone. Identify files that belong together, then plan destinations. Open the progress page and review board. Wait for my approval after I check the preview.</code></pre>
+        <span class="copy-status" role="status"></span>
+      </div>
+    </section>
+    <section class="section" aria-labelledby="steps-title"><h2 id="steps-title">Six steps for one cleanup</h2><div class="guide-grid">
+      <article class="guide-card"><h3>1. Ask AI to identify</h3><p>AI uses folder structure, names, and verified units to propose groups and destinations. Only reasoning and evidence are created at this point.</p></article>
+      <article class="guide-card"><h3>2. Read the progress page</h3><p>The progress page shows the current stage, ready artifacts, and next step. Wait or ask AI to continue when no action is required from you.</p></article>
+      <article class="guide-card"><h3>3. Open the workbench</h3><p>Review nodes, groups, units, evidence, and destinations. The feedback scope summary lists affected objects before submission.</p></article>
+      <article class="guide-card"><h3>4. Edit or give feedback</h3><p>Choose Review and edit destinations to change one item. To request a new plan, check the scope before sending feedback. Ask AI to read it, then review the updated draft.</p></article>
+      <article class="guide-card"><h3>5. Read the preview</h3><p>The preview checks source identity, destination paths, and protection rules item by item. It shows what would move or be renamed.</p></article>
+      <article class="guide-card"><h3>6. Confirm execution</h3><p>Files change only after you confirm the same actions table and preview receipt. The journal supports undo and recovery.</p></article>
+    </div></section>
+    <section class="section" aria-labelledby="meaning-title"><h2 id="meaning-title">What the page names mean</h2><div class="guide-grid">
+      <article class="guide-card"><h3>Draft</h3><p>The destinations currently prepared in the workbench. A draft can be edited and undone. Saving it does not move files.</p></article>
+      <article class="guide-card"><h3>Feedback</h3><p>A request for AI to reconsider a scope. Local feedback affects only its listed nodes and groups. Plan feedback covers the whole plan.</p></article>
+      <article class="guide-card"><h3>Actions table</h3><p>The board lists draft moves and renames in this table. Previewing creates a matching receipt. Preview again if an action, source, or destination changes.</p></article>
+    </div></section>
+    <section class="section"><div class="guide-callout"><h2>Safety boundary</h2><p><strong>Editing and previewing never move files.</strong> Files change only after protection checks, source verification, and your explicit confirmation.</p></div></section>
+    <section class="section" aria-labelledby="modes-title"><h2 id="modes-title">Live and offline modes</h2><div class="guide-grid">
+      <article class="guide-card"><h3>Live mode</h3><ul><li>Workbench drafts are stored in the root's state directory.</li><li>Refresh rechecks sources and destinations.</li><li>Feedback is saved to the local service.</li></ul></article>
+      <article class="guide-card"><h3>Offline mode</h3><ul><li>Open the exported HTML. Drafts stay in this browser.</li><li>Give the downloaded feedback or actions table to AI in your current conversation.</li><li>Open the new file after an update. Older pages stay unchanged.</li></ul></article>
+      <article class="guide-card"><h3>When something is blocked</h3><ul><li>Read the check and row shown by the page.</li><li>Recheck the plan after a source changes.</li><li>Return to the root and use the recovery flow after an interrupted action.</li></ul></article>
+    </div></section>
+    <section class="section" id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">Common questions</h2>
+      <details><summary>Why does feedback on one item include its group?</summary>
+        <p>Nodes represent sources. Groups share destinations. A unit can contain several files that belong together. Evidence lists distinct explanations. Feedback asks AI to review the group. To change just one item, edit its destination in the draft.</p></details>
+      <details><summary>Why are some suggestions unavailable?</summary>
+        <p>Bulk actions skip groups awaiting an update. Ask AI to review changed sources. Protected system files, toolchains, and exclusions stay in place. Python checks paths, protections, and source identity. AI decides what belongs together and suggests destinations.</p></details>
+      <details><summary>How do I preview a system drive plan?</summary>
+        <p>For a system drive root, ask the AI in your conversation to preview the saved actions table. Check blocked items, file names, and final paths before approving.</p></details>
+      <details><summary>Why did moving files leave free space unchanged?</summary>
+        <p>Moves within the same volume free 0 bytes. Use Largest groups to find large items. Review and confirm cache cleanup, project tools, or archiving on another drive separately.</p></details>
+    </section>
+  </main>
+  <footer class="wrap footer"><span>TidyFileTree · <a href="https://github.com/yeye45/tidy-file-tree/blob/main/LICENSE">MIT-NC</a></span><div class="footer-links"><a href="en.html">Back to home</a><a href="https://github.com/yeye45/tidy-file-tree/issues">Report an issue</a></div></footer>
+</body>
+</html>

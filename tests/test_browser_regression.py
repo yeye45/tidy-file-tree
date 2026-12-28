@@ -70,6 +70,22 @@ class BrowserRegression(unittest.TestCase):
 
                 page.goto((PROJECT / "site" / "index.html").as_uri())
                 expect(page.get_by_role("heading", name="从样本开始")).to_be_visible()
+                page.get_by_role('link', name='使用指导').first.click()
+                expect(page.get_by_role('heading', name='六步完成一次整理')).to_be_visible()
+                page.get_by_role('link', name='开始整理', exact=True).click()
+                expect(page.locator('#first code')).to_contain_text('保留安装包')
+                page.locator('#first .copy').click()
+                expect(page.locator('#first .copy-status')).not_to_be_empty()
+                page.locator('#faq summary').last.click()
+                expect(page.locator('#faq details[open]')).to_contain_text('0 字节')
+                self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                expect(page.get_by_text('编辑和预演不会移动文件。')).to_be_visible()
+                page.get_by_role('link', name='English', exact=True).click()
+                expect(page.get_by_role('heading', name='Six steps for one cleanup')).to_be_visible()
+                self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                page.get_by_role('link', name='Back to home').click()
+                expect(page.get_by_role('heading', name='Start with a sample')).to_be_visible()
+                page.get_by_role('link', name='简体中文', exact=True).click()
                 self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
                 page.get_by_role("link", name="English", exact=True).click()
                 expect(page.get_by_role("link", name="简体中文", exact=True)).to_be_visible()
@@ -106,6 +122,9 @@ class BrowserRegression(unittest.TestCase):
                         expect(step).to_contain_text("No action needed from you now")
                         expect(page.locator("#journey .step")).to_have_count(5)
                         expect(page.locator("#journey")).to_contain_text("Identify files that belong together")
+                        page.locator('#quickGuideTitle').click()
+                        expect(page.locator('#quickGuide')).to_contain_text('Draft edits, feedback, and previews do not move files')
+                        page.locator('#quickGuideTitle').click()
                         expect(page.locator("#journey")).to_contain_text("Decide destinations")
                         expect(page.locator("#stepper")).to_be_hidden()
                         expect(page.locator("#stepper .step")).to_have_count(7)
@@ -137,6 +156,10 @@ class BrowserRegression(unittest.TestCase):
                             page.locator("#openWorkbench").click()
                         board = popup.value
                         expect(board.locator('#choicesButton')).to_be_visible()
+                        board.locator('#helpButton').click()
+                        expect(board.locator('#helpDialog')).to_be_visible()
+                        expect(board.locator('#helpDialog')).to_contain_text('Review the scope first')
+                        board.locator('#helpDialog form button').click()
                         board.locator('#changeRequest').click()
                         board.locator('#requestText').fill('Keep this name short')
                         with board.expect_response(lambda r: r.url.endswith('/feedback')) as saved:
@@ -205,6 +228,155 @@ class BrowserRegression(unittest.TestCase):
                 finally:
                     if server.poll() is None:
                         server.terminate()
+
+    def test_feedback_pauses_only_requested_suggestions_in_live_and_offline_boards(self):
+        with tempfile.TemporaryDirectory(prefix='.tidy-feedback-', dir=PROJECT) as temp:
+            base = Path(temp)
+            root = base / 'root'
+            probe = root / '_organize' / 'probe'
+            probe.mkdir(parents=True)
+            env = dict(os.environ, LOCALAPPDATA=str(base / 'local'), XDG_STATE_HOME=str(base / 'state'),
+                       PYTHONUTF8='1')
+            if env.get('TIDY_FILE_TREE_BROWSER_USE_INSTALLED') != '1':
+                env['PYTHONPATH'] = str(PROJECT) + os.pathsep + env.get('PYTHONPATH', '')
+            command = [sys.executable, '-B', '-m', 'tidy_file_tree']
+
+            def run(*args):
+                result = subprocess.run(command + list(map(str, args)), cwd=base, env=env,
+                                        capture_output=True, encoding='utf-8')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout
+
+            for name in ('Pair-A', 'Pair-B', 'Archive'):
+                folder = root / name
+                folder.mkdir()
+                (probe / f'probe_{name}.json').write_text(json.dumps(
+                    dict(path=str(folder), action='whole')), encoding='utf-8')
+            packet = json.loads(run('decisions', root, '--round-two', '--fresh'))
+            answers = []
+            for q in packet['questions']:
+                reply = {k: q[k] for k in ('nodeId', 'groupId', 'observationId', 'unitIds')}
+                reply.update(mode='keep', hypothesis='checked', verification=dict(method='inspect', findings='ok'),
+                             confirmation=dict(holds=True, confidence='high'))
+                if q['group'] == 'Pair-A':
+                    reply.update(mode='move', target='Archive', planNote='Original recommendation')
+                answers.append(reply)
+            replies = base / 'answers.json'
+            replies.write_text(json.dumps(answers), encoding='utf-8')
+            run('decisions', root, '--answers', replies, '--fresh')
+            offline = base / 'review.html'
+            run('ui', root, '--out', offline, '--no-open', '--lang', 'en')
+            with subprocess.Popen(command + ['progress', str(root), '--no-open', '--lang', 'en'],
+                                  cwd=base, env=env, stdout=subprocess.PIPE, encoding='utf-8') as server:
+                try:
+                    url = server.stdout.readline().strip()
+                    self.assertTrue(url.startswith('http://127.0.0.1:'), url)
+                    with sync_playwright() as p:
+                        chrome = Path(r'C:\Program Files\Google\Chrome\Application\chrome.exe')
+                        edge = Path(r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe')
+                        browser = p.chromium.launch(executable_path=next(
+                            (str(x) for x in (chrome, edge) if x.is_file()), None))
+                        for live, address in ((True, url + 'workbench'), (False, offline.as_uri())):
+                            with self.subTest(live=live):
+                                context = browser.new_context()
+                                page, other = context.new_page(), context.new_page()
+                                page.goto(address)
+                                other.goto(address)
+                                expect(page.locator('#planAdopt')).to_have_text('Add 3 items to draft')
+                                other.locator('#planList').click()
+                                other.locator('#listMode').select_option('suggest')
+
+                                def submit(count):
+                                    page.locator('#requestText').fill('Please reconsider this')
+                                    with (page.expect_response(lambda r: r.url.endswith('/feedback')) if live
+                                          else page.expect_download()):
+                                        page.locator('#submitFeedback').click()
+                                    expect(page.locator('#planContent .feedback-banner')).to_contain_text(
+                                        f'groups awaiting an update ({count})')
+                                    page.keyboard.press('Escape')
+
+                                page.locator('[data-section]').filter(has_text='Archive').click()
+                                page.locator('#editSection').click()
+                                scope = page.locator('#feedbackScope')
+                                expect(scope.locator(':scope > ul li')).to_have_text(
+                                    ['Nodes 1', 'Groups 1', 'Planning units 1', 'Evidence 1'])
+                                expect(scope).to_contain_text('ok')
+                                expect(scope.locator('.feedback-scope-detail').nth(0)).to_contain_text('Pair-A')
+                                expect(scope.locator('.feedback-scope-detail').nth(1)).to_contain_text('Pair-A')
+                                page.locator('#requestText').fill('Preserve this text')
+                                page.locator('#scopeHelp').click()
+                                expect(page.locator('#helpDialog')).to_contain_text('covers its group')
+                                expect(page.locator('#helpMode')).to_contain_text('Live drafts' if live else 'Offline drafts')
+                                page.keyboard.press('Escape')
+                                expect(page.locator('#requestText')).to_have_value('Preserve this text')
+                                submit(1)
+                                expect(page.locator('.plan-next')).to_contain_text('feedback')
+                                expect(page.locator('#planAdopt')).to_have_text('Add 2 items to draft')
+                                expect(page.locator('#planContent')).not_to_contain_text('Original recommendation')
+                                expect(other.locator('#listRows .simple-row')).to_have_count(2)
+                                other.locator('#listSearch').fill('Pair-B')
+                                other.locator('[data-edit-row]').click()
+                                page.reload()
+                                expect(page.locator('#planAdopt')).to_have_text('Add 2 items to draft')
+                                page.locator('#planAdopt').click()
+                                self.assertEqual(list(page.evaluate('Object.values(foState().placements)')),
+                                                 ['@keep', '@keep'])
+                                page.locator('#undoButton').click()
+                                page.locator('#detailButton').click()
+                                page.locator('#groupSearch').fill('Pair-')
+                                expect(page.locator('[data-action="apply-suggestion"]')).to_have_count(1)
+                                page.locator('#batchVisible').click()
+                                self.assertEqual(page.evaluate('foState().linked'), 1)
+                                page.locator('#batch').click()
+                                self.assertEqual(page.evaluate('foState().linked'), 2)
+                                page.locator('#planButton').click()
+                                page.locator('#changeRequest').click()
+                                scope = page.locator('#feedbackScope')
+                                expect(scope.locator(':scope > ul li')).to_have_text(
+                                    ['Nodes 3', 'Groups 3', 'Planning units 3', 'Evidence 1'])
+                                expect(scope.locator('.feedback-scope-detail').nth(1)).to_contain_text('Pair-A')
+                                expect(scope.locator('.feedback-scope-detail').nth(1)).to_contain_text('Pair-B')
+                                submit(3)
+                                expect(other.locator('#itemLocation')).to_have_text('Unassigned')
+                                self.assertEqual(page.evaluate('foState().linked'), 2)
+                                page.locator('#undoButton').click()
+                                expect(page.locator('#planAdopt')).to_have_count(0)
+                                page.locator('#planList').click()
+                                page.locator('#listSearch').fill('Pair-A')
+                                expect(page.locator('#listRows')).to_contain_text('Change requested')
+                                page.locator('[data-edit-row]').click()
+                                expect(page.locator('#itemTarget')).to_have_value('')
+                                page.locator('#itemTarget').select_option(label='Archive')
+                                page.locator('#itemApply').click()
+                                self.assertIn(str(root / 'Archive'), page.evaluate('Object.values(foState().placements)'))
+                                expect(page.locator('#saveState')).to_be_hidden()
+                                if not live:
+                                    # A new plan in this tab must not inherit an old whole-plan hold.
+                                    for answer in answers:
+                                        answer['planNote'] = 'Updated recommendation'
+                                    replies.write_text(json.dumps(answers), encoding='utf-8')
+                                    run('decisions', root, '--answers', replies, '--fresh')
+                                    run('ui', root, '--out', offline, '--no-open', '--lang', 'en')
+                                    page.reload()
+                                    expect(page.locator('#planAdopt')).to_be_visible()
+                                    expect(page.locator('#planContent .feedback-banner')).to_have_count(0)
+                                    page.evaluate("""() => {
+                                        const write = Storage.prototype.setItem;
+                                        Storage.prototype.setItem = function(k,v) {
+                                            if (this === sessionStorage) throw new DOMException('Full','QuotaExceededError');
+                                            return write.call(this,k,v);
+                                        };
+                                    }""")
+                                    page.locator('#changeRequest').click()
+                                    submit(3)
+                                    expect(page.locator('#planAdopt')).to_have_count(0)
+                                    expect(page.locator('#planContent')).to_contain_text('could not save the feedback scope')
+                                context.close()
+                        browser.close()
+                finally:
+                    server.terminate()
+            self.assertTrue((root / 'Pair-A').is_dir())
+            self.assertFalse((root / '_organize' / 'workbench-actions.tsv').exists())
 
     def test_large_space_review_paginates_and_keeps_unmeasured_items_distinct(self):
         from ui import render_html
@@ -329,6 +501,10 @@ class BrowserRegression(unittest.TestCase):
                 page.locator('#listSearch').fill('Left/')
                 expect(page.locator('#listRows .simple-row')).to_have_count(1)
                 page.locator('[data-edit-row]').click()
+                page.get_by_text('Ask AI to reconsider this group', exact=True).click()
+                expect(page.locator('#feedbackScope')).to_contain_text('Planning units 2')
+                expect(page.locator('#feedbackScope')).not_to_contain_text('Other')
+                self.assertTrue(page.locator('#overviewBody').evaluate('el => el.scrollWidth <= el.clientWidth'))
                 page.locator('#itemTarget').select_option('@new')
                 page.locator('#itemNew').fill('../Outside')
                 page.locator('#itemApply').click()
@@ -378,6 +554,10 @@ class BrowserRegression(unittest.TestCase):
                 page.locator('#undoButton').click()
                 self.assertEqual(page.evaluate('foState().linked'), 0)
                 page.locator('#planSample').click()
+                page.locator('[data-sample-feedback]').first.click()
+                expect(page.locator('#feedbackScope')).to_contain_text('Groups 1')
+                page.keyboard.press('Escape')
+                page.locator('#planSample').click()
                 page.locator('[data-sample-target]').first.select_option('@keep')
                 page.locator('[data-sample-apply]').first.click()
                 self.assertEqual(page.evaluate('foState().linked'), 1)
@@ -400,7 +580,7 @@ class BrowserRegression(unittest.TestCase):
                 self.assertFalse(result['questions'])
                 self.assertEqual(len(result['userDecisions']), 2)
                 self.assertEqual(page.evaluate('window.foState().linked'), 0)
-                page.locator('#overview details summary').first.click()
+                page.locator('#overview details').filter(has=page.locator('#choiceKeep')).locator('summary').click()
                 page.locator('#choiceKeep').click()
                 self.assertEqual(page.evaluate('window.foState().linked'), 2)
                 expect(page.locator('#choicesButton')).to_have_count(0)
@@ -458,7 +638,7 @@ class BrowserRegression(unittest.TestCase):
                 }""")
                 page.locator('#planButton').click()
                 page.locator('#choicesButton').click()
-                page.locator('#overview details summary').first.click()
+                page.locator('#overview details').filter(has=page.locator('#choiceTarget')).locator('summary').click()
                 page.locator('#choiceTarget').select_option(label='Archive')
                 page.locator('#choiceApply').click()
                 expect(page.locator('#saveState')).to_be_hidden()

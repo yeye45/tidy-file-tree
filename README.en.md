@@ -14,11 +14,11 @@
 
 TidyFileTree is a Skill for AI assistants, with a local CLI and a browser workspace. Ask your assistant to organize downloads, software collections, or media libraries. Review the proposed folders, change individual destinations, and leave unresolved items where they are. **Editing a draft or previewing it leaves your files in place.**
 
-[Quick start](#quick-start) · [Try the sample](#try-the-sample) · [Review a plan](#review-a-plan) · [Free up space](#free-up-space) · [CLI reference](#cli-reference) · [Website](https://yeye45.github.io/tidy-file-tree/en.html)
+[Quick start](#quick-start) · [User guide](https://yeye45.github.io/tidy-file-tree/help.en.html) · [Try the sample](#try-the-sample) · [Review a plan](#review-a-plan) · [Free up space](#free-up-space) · [CLI reference](#cli-reference) · [Website](https://yeye45.github.io/tidy-file-tree/en.html)
 
-![Example plan with four items ready for the draft and two model folders awaiting a decision](site/assets/readme-plan-en.png)
+![Workspace with six suggested moves, one item to keep in place, and the user guide at the top right](site/assets/board-en.png)
 
-In this example, you can add two handouts and two installers to your draft right away. An app might depend on the paths of the two model folders. Leave them in place until you know whether it is safe to merge them.
+In this example, six items go into Learning, Videos, and Installers. One stays in place. Select **Quick spot check** to check a few examples, then **Add 7 items to draft** if you agree. The preview will list only the six moves.
 
 ## Quick start
 
@@ -43,6 +43,8 @@ cd tidy-file-tree
 python -m pip install .
 tidy-file-tree --help
 ```
+
+**Updating an existing installation?** Run `git pull --ff-only` in the repository. If you used pip to install the CLI, run `python -m pip install --upgrade .` again. Restart the live progress server to load the new workspace. Export any unsaved edits before updating and regenerate existing offline HTML files.
 
 From the repository root you can also substitute `python tidy_file_tree.py` for `tidy-file-tree` in the examples. To explore a folder first, run this read-only scan. The browser opens a folder list with views for the directory tree and storage usage.
 
@@ -72,9 +74,13 @@ The sample comes without AI answers, so you may see no suggested destinations ye
 | Change the organizing rules | Choose **Revise instructions** or **Ask AI to reconsider this group**. After submitting, return to chat and ask the assistant to read the feedback and update the affected groups. If offline, give it the downloaded feedback file. |
 | Decide later | Skip any question under **Optional decisions**. Unassigned items stay where they are. |
 | Accept the suggestions | Choose **Add … items to draft**. The count can include items that stay in place. Only moves and renames appear in the preview. |
-| Check what changed | **Risks and issues** identifies items to review. **Compare previous plan** compares the two latest saved plans, excluding browser drafts. |
+| Check what changed | **Risks and issues** identifies items to review. **Compare previous plan** compares the two latest saved plans, excluding manual drafts. |
 
-**Drafts, feedback, and preferences are separate.** Direct edits update your draft in the current browser. Feedback tells the assistant what you want changed for this plan. To reuse an instruction next time, save it under **Folder preferences** in the live workspace for this root. If the browser cannot save your draft, export it before refreshing.
+**To resume later**, restart the progress page for the same folder and open the workspace. The live workspace saves your draft on this computer and rechecks saved assignments when you return. Choices without verified sources last only until you leave the page. Offline drafts stay in the current browser. If saving fails, export your changes before refreshing.
+
+**Before submitting feedback**, check the source nodes, groups, planning units, and evidence in the scope summary. A video and its subtitles can form a single unit. The evidence count tells you how many distinct explanations appear on the board. To limit your request to one group, select **Ask AI to reconsider this group** from that group.
+
+**After you submit feedback**, bulk acceptance skips groups awaiting an AI update. Your existing draft stays intact. Ask the assistant to update the plan in chat, then review the affected groups. Offline pages remember pending groups only for the current tab session. If you close the tab, open the updated plan from the assistant. To reuse an instruction next time, save it under **Folder preferences** in the live workspace for this root.
 
 <details>
 <summary>Adjust multiple folders at once</summary>
@@ -122,7 +128,7 @@ tidy-file-tree decisions "D:\ToSort" --answers answers.json --fresh
 tidy-file-tree ui "D:\ToSort" --lang en --no-open
 ```
 
-Open the plan from the live progress page. After submitting a change request, use `tidy-file-tree decisions "D:\ToSort" --feedback` to list pending feedback and follow the [replanning instructions](references/grouping-task.md#读取反馈与局部重排). For a standalone offline workspace, use `tidy-file-tree ui "D:\ToSort" --lang en --open`. You can switch between Chinese and English in the browser.
+Open the plan from the live progress page. After submitting a change request, use `tidy-file-tree decisions "D:\ToSort" --feedback` to list pending feedback. Use `--feedback ID --out revised.json` with the actual feedback ID to export the affected tasks as UTF-8, then follow the [replanning instructions](references/grouping-task.md#读取反馈与局部重排). For a standalone offline workspace, use `tidy-file-tree ui "D:\ToSort" --lang en --open`. You can switch between Chinese and English in the browser.
 
 </details>
 
@@ -157,6 +163,10 @@ tidy-file-tree undo --journal "D:\ToSort\_organize\journal.tsv" --last --dry-run
 - On Windows, start with `tidy-file-tree scan C:/ --tree --depth 3 --lang en` for a read-only look. Prefer a specific subfolder. Organizing the system drive root requires explicit user consent and `--allow-system-drive`. State is stored under `%LOCALAPPDATA%` and system protections stay active.
 - Protected areas, credential markers, links, and reparse points block affected operations. The journal cannot replace backups. Check externally modified files or unverifiable state manually.
 - Integration tests cover Windows PowerShell 5.1 and PowerShell 7. Testing has yet to cover macOS and Linux on physical machines, hardware failures, or actual power loss.
+
+## User guide
+
+The [user guide](https://yeye45.github.io/tidy-file-tree/help.en.html) includes a [sample request](https://yeye45.github.io/tidy-file-tree/help.en.html#first) and [answers to common questions](https://yeye45.github.io/tidy-file-tree/help.en.html#faq). Open `site/help.en.html` in a browser to read it offline. The progress page has a three-step guide. On the board, select **User guide** or **How is scope counted?** while writing feedback. Closing help preserves the text you entered.
 
 ## More detail
 

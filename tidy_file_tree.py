@@ -490,7 +490,8 @@ def main(argv=None):
                 "Suggest destinations, export AI questions, and import AI answers")
     s.add_argument("root")
     s.add_argument("--probe")
-    s.add_argument("--out", help=text("输出方案，搭配 --round-two 时另存 UTF-8 任务包", "Save decisions or the UTF-8 task packet with --round-two"))
+    s.add_argument("--out", help=text("输出方案，搭配 --round-two 或 --feedback ID|FILE 时另存 UTF-8 任务包",
+                                      "Save decisions or export a UTF-8 task packet with --round-two or --feedback ID|FILE"))
     s.add_argument("--round-two", action="store_true", help=text("导出全局去向任务", "Export all placement tasks"))
     s.add_argument("--feedback", nargs="?", const="list", metavar="ID|FILE",
                    help=text("列出本地反馈，或按指定反馈局部规划", "List feedback or replan an ID or file"))
