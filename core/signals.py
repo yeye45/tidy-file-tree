@@ -25,7 +25,7 @@ import re
 import sys
 from collections import Counter
 from datetime import datetime
-from safety import SafetyError, assert_no_links
+from safety import PathResolutionError, SafetyError, assert_no_links
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -73,17 +73,25 @@ def _entries(path, root, protection):
 def _scan(path, protection, max_items=None):
     entries = []
     protected_seen = False
+    unverified = 0
     for item, is_dir, reason in _entries(path, path, protection):
         if reason:
             protected_seen = True
+            if reason == 'unverified':
+                unverified += 1
             continue
-        st = item.stat(follow_symlinks=False)
+        try:
+            st = item.stat(follow_symlinks=False)
+        except OSError:
+            protected_seen = True
+            unverified += 1
+            continue
         entries.append({'name': item.name, 'dir': is_dir,
                         'size': 0 if is_dir else st.st_size,
                         'mtime': st.st_mtime, 'ctime': st.st_ctime, 'reparse': False})
         if max_items is not None and len(entries) >= max_items:
             raise SafetyError('扫描达到上限，结果不完整')
-    return entries, protected_seen
+    return entries, protected_seen, unverified
 
 
 def scan(path, max_items=None):
@@ -92,26 +100,38 @@ def scan(path, max_items=None):
     return _scan(str(root), protection, max_items)[0]
 
 
-def subtree_size(path, limit=None, protection=None):
+def subtree_size(path, limit=None, protection=None, *, with_partial=False):
     if protection is None:
         from scan_tree import scan_protection
         path, protection = scan_protection(path)
     from executor import guard
     guard(path, path, protection, allow_root=True, allow_container=True)
     total = count = 0
+    partial = False
     pending = [path]
     while pending:
-        for item, is_dir, reason in _entries(pending.pop(), path, protection):
-            if reason:
-                continue
-            if is_dir:
-                pending.append(item.path)
-                continue
-            total += item.stat(follow_symlinks=False).st_size
-            count += 1
-            if limit is not None and count >= limit:
-                raise SafetyError('统计达到上限，结果不完整')
-    return total, count
+        folder = pending.pop()
+        try:
+            for item, is_dir, reason in _entries(folder, path, protection):
+                if reason:
+                    partial = True
+                    continue
+                if is_dir:
+                    pending.append(item.path)
+                    continue
+                try:
+                    total += item.stat(follow_symlinks=False).st_size
+                except OSError:
+                    partial = True
+                    continue
+                count += 1
+                if limit is not None and count >= limit:
+                    raise SafetyError('统计达到上限，结果不完整')
+        except (OSError, PathResolutionError):
+            if folder == path or not with_partial:
+                raise
+            partial = True
+    return (total, count, partial) if with_partial else (total, count)
 
 
 # ═══ A. 结构绑定：命中说明内部不可拆 ═══
@@ -373,10 +393,10 @@ def analyze(path, *, totals=False):
         from scan_tree import scan_protection
         root, protection = scan_protection(path)
         path = str(root)
-        entries, protected_seen = _scan(path, protection)
+        entries, protected_seen, unverified = _scan(path, protection)
         size = nfiles = None
         if totals:
-            size, nfiles = subtree_size(path, protection=protection)
+            size, nfiles, partial = subtree_size(path, protection=protection, with_partial=True)
     except (OSError,SafetyError):
         return {'path':None,'dir_name':'[不可用]','empty':None,
                 'complete':False,'error':'无法完整读取目录；不能据此判断为空','signals':{}}
@@ -385,7 +405,12 @@ def analyze(path, *, totals=False):
          "empty": None if protected_only else len(entries) == 0,
          "status": "protected-only" if protected_only else ("empty" if not entries else "scanned"),
          "complete":True,"signals": {}}
+    if unverified:
+        r['unverified-paths'] = unverified
+        if not entries:
+            r['status'] = 'unverified'
     if totals:
+        r["size-partial"] = partial
         r["size-gb"] = round(size / 2**30, 2)
         r["file-count-total"] = nfiles
     if not entries:
@@ -409,10 +434,15 @@ def analyze(path, *, totals=False):
 
 
 def fmt(r):
+    label = '（仅统计可读取的部分）' if r.get('size-partial') else ''
     L = ["=" * 74,
-         f"{r['dir_name']}" + (f"   {r['size-gb']} GB   {r['file-count-total']} 文件" if 'size-gb' in r else '')]
+         f"{r['dir_name']}" + (f"   {r['size-gb']} GB   {r['file-count-total']} 文件{label}" if 'size-gb' in r else '')]
     if not r.get('complete',True):
         return '\n'.join(L+[r['error']])
+    if r.get('unverified-paths'):
+        L.append(f"  本层有 {r['unverified-paths']} 项暂时无法核实，已跳过，可稍后重试。")
+        if r['status'] == 'unverified':
+            return '\n'.join(L)
     if r.get("status") == "protected-only":
         L.append("  (仅包含受保护项目，未据此判断为空)")
         return "\n".join(L)

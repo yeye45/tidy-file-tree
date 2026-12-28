@@ -62,6 +62,25 @@ class BrowserRegression(unittest.TestCase):
                 page.locator("#langSelect").select_option("zh-CN")
                 expect(page.locator("#liveText")).to_have_text("静态进度快照")
 
+                import progress
+                from unittest.mock import patch
+                retry_root = base / "retry"
+                retry_root.mkdir()
+                with patch.dict(os.environ, LOCALAPPDATA=env["LOCALAPPDATA"], XDG_STATE_HOME=env["XDG_STATE_HOME"]):
+                    snapshot = progress.collect_snapshot(retry_root)
+                snapshot.update(protectedSkipped=2, unverifiedPaths=2,
+                                nextStep=dict(id="retry_paths", actor="user", count=2))
+                retry = base / "retry.html"
+                retry.write_bytes(progress.render_page(dict(lang="en", live=False), snapshot))
+                page.goto(retry.as_uri())
+                expect(page.locator("#nextStepBanner")).to_contain_text("Skipped 2")
+                page.locator("#diagnosticsTitle").click()
+                expect(page.locator("#metrics")).to_contain_text("Unverified paths: 2")
+                page.locator("#langSelect").select_option("zh-CN")
+                expect(page.locator("#nextStepBanner")).to_contain_text("已跳过 2 项")
+                expect(page.locator("#metrics")).to_contain_text("其中 2 处路径暂时无法核实")
+                self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+
                 page.goto(preview.as_uri())
                 expect(page.locator("#title")).to_contain_text("Execution preview")
                 expect(page.locator("#snapshot")).to_contain_text("no files changed")

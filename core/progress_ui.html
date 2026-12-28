@@ -335,7 +335,7 @@ const dict = {
   diagnostics:['技术详情 · 阶段、产物与动态','Technical details · Stages, artifacts and activity'],
   prep:['确认整理范围','Check the scope'], first:['检查哪些文件要放在一起','Identify files that belong together'], second:['规划文件去向','Decide destinations'],
   review:['核对整理方案','Review the plan'], apply:['整理文件并记录变动','Apply and record changes'],
-  scope:['{total} 个对象 · 已保护 {p} 项','{total} items · {p} protected'],
+  scope:['{total} 个对象 · 已跳过 {p} 项','{total} items · {p} skipped'],
   units:['可独立整理 {units} 项','{units} units identified'],
   placement:['已核实 {verified} / {groups} 组','{verified} / {groups} groups verified'],
   waitingChoice:['等你选择','Your choice'],
@@ -396,7 +396,8 @@ const dict = {
   mUnits: ['最小整理单元', 'Units'], mUnitsSub: ['含 {whole} 个整体单元 · 共 {groups} 组', '{whole} intact units · {groups} groups'],
   mCheck:['需你选择','Your choices'],mCheckSub:['另有 {n} 组待核实 · {c} 组 AI 冲突','{n} awaiting verification · {c} AI conflicts'],
   mExec: ['已执行动作', 'Applied Ops'], mExecSub: ['移动 {m} · 改名 {r} · 建目录 {k}', 'Move {m} · Rename {r} · Mkdir {k}'],
-  mProt: ['已自动保护隔离', 'Protected / Isolated'], mProtSub: ['跳过 {p} 处 · SECRET {s} 处（不列路径）', '{p} skipped · {s} SECRET (redacted)'],
+  mProt: ['保护与跳过', 'Protected or skipped'], mProtSub: ['跳过 {p} 处 · SECRET {s} 处（不列路径）', '{p} skipped · {s} SECRET (redacted)'],
+  mPathsPending: ['其中 {n} 处路径暂时无法核实，稍后重试', 'Unverified paths: {n}. Retry later.'],
   nodesTitle: ['各文件夹进度', 'Folder Stage Progress'],
   nodesSub: ['共 {total} 项', '{total} items'],
   fAll: ['全部 {n}', 'All {n}'], fPending: ['待识别 {n}', 'Pending {n}'], fWorking: ['待核实 {n}', 'In progress {n}'], fDone: ['已完成 {n}', 'Done {n}'], fProtected: ['受保护 {n}', 'Protected {n}'],
@@ -463,6 +464,8 @@ const nextSteps = {
               ['执行记录可在历史页复查。需要撤销时先预演。', 'Inspect the execution log in history. Preview any undo first.']],
   review_quarantine: [['核对隔离区清单', 'Review quarantine candidates'],
                      ['隔离区有 {count} 项。AI 接下来整理可清理、需保留和仍待核实的清单，由你决定如何处理。', 'There are {count} quarantine item(s). Prepare lists of cleanup candidates, items to keep, and items to verify for your decision.']],
+  retry_paths: [['部分路径暂时无法核实', 'Some paths could not be verified'],
+                ['已跳过 {count} 项。请检查访问权限或占用情况后重试，不能据此判断目录为空。', 'Skipped {count} item(s). Check permissions or file locks and retry. The folder may still contain files.']],
   no_data: [['当前范围没有待识别目录', 'No folders to identify in this scope'],
             ['查看当前扫描范围和保护状态。散文件可按本次整理目标清点。', 'Check the selected scope and protection status. Loose files can be inventoried when the task calls for it.']],
   no_changes: [['当前没有待执行动作', 'No pending actions'],
@@ -691,7 +694,8 @@ function render() {
     [t('mUnits'), r.units, t('mUnitsSub',r), ''],
     [t('mCheck'), choices, t('mCheckSub',{n:r.pending+r.stale+r.boundary,c:r.conflict}), choices || r.conflict ? 'tone-warn' : ''],
     [t('mExec'), s.s5.done, t('mExecSub', {m: s.s5.moves, r: s.s5.renames, k: s.s5.mkdirs}), s.s5.done > 0 ? 'tone-accent' : ''],
-    [t('mProt'), snap.protectedSkipped + snap.secretCount, t('mProtSub', {p: snap.protectedSkipped, s: snap.secretCount}), ''],
+    [t('mProt'), snap.protectedSkipped + snap.secretCount, t('mProtSub', {p: snap.protectedSkipped, s: snap.secretCount}) +
+      (snap.unverifiedPaths ? ' · ' + t('mPathsPending', {n:snap.unverifiedPaths}) : ''), ''],
   ];
   if (s.s4.invalidArtifactCount > 0) metricDefs[2][2] += ' · ' + t('mInvalid', {n: s.s4.invalidArtifactCount});
   $('metrics').innerHTML = metricDefs.map(([k, v, sub, cls]) =>

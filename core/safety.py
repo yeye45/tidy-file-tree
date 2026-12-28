@@ -575,6 +575,10 @@ class SafetyError(ValueError):
     pass
 
 
+class PathResolutionError(SafetyError):
+    """A path cannot be compared safely. Readers may omit the entry and retry later."""
+
+
 _read_names = ContextVar("read_path_names", default=None)
 
 
@@ -613,26 +617,37 @@ def _normalize(raw):
         # Win32 treats trailing dots/spaces as aliases for the ordinary name.
         tail = os.sep.join(part.rstrip(' .') for part in tail.split(os.sep))
         value = drive + tail
-        # Expand NTFS 8.3 aliases without following a junction as realpath would.
-        # For new destinations expand their nearest existing ancestor.
-        current, missing = value, []
-        while not os.path.lexists(current):
+        try:
+            value = _windows_long_path(value)
+        except OSError as exc:
+            raise PathResolutionError('无法核实 Windows 路径，稍后重试') from exc
+    return value
+
+
+def _windows_long_path(value):
+    """Expand 8.3 aliases without resolving junctions. Only new leaves may be absent."""
+    import ctypes
+    current, missing = value, []
+    while True:
+        try:
+            # lexists() also returns False on access and sharing errors. Treating
+            # those as absent would allow an unchecked alias back into the path.
+            os.lstat(current)
+            break
+        except FileNotFoundError as exc:
             parent, leaf = os.path.split(current)
-            if parent == current or not leaf:
-                break
+            if not leaf or parent == current or getattr(exc, 'winerror', None) not in (None, 2, 3):
+                raise
             missing.append(leaf)
             current = parent
-        if os.path.lexists(current):
-            import ctypes
-            function = ctypes.windll.kernel32.GetLongPathNameW
-            function.argtypes = (ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_uint32)
-            function.restype = ctypes.c_uint32
-            buffer = ctypes.create_unicode_buffer(32768)
-            length = function(current,buffer,len(buffer))
-            if not length or length >= len(buffer):
-                raise SafetyError('无法规范化 Windows 路径别名')
-            value = os.path.join(buffer.value,*reversed(missing)) if missing else buffer.value
-    return value
+    function = ctypes.windll.kernel32.GetLongPathNameW
+    function.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32)
+    function.restype = ctypes.c_uint32
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = function(current, buffer, len(buffer))
+    if not length or length >= len(buffer) or not buffer.value:
+        raise PathResolutionError('无法规范化 Windows 路径别名')
+    return os.path.join(buffer.value, *reversed(missing)) if missing else buffer.value
 
 
 def key(path):

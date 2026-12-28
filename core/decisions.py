@@ -536,6 +536,13 @@ def sample_walk(path, permit=None, *, state=None, scans=None, count_file=None):
                         break
                     visited_entries += 1
                     candidate = entry.path
+                    if os.name == 'nt':
+                        try:
+                            normal(candidate)
+                        except (OSError, SafetyError):
+                            # Unverifiable contents cannot establish that a folder is empty.
+                            state["truncated"] = True
+                            continue
                     if entry.is_dir(follow_symlinks=False):
                         if ((permit is None or permit(candidate)) and not is_reparse(candidate)):
                             dirs.append(entry.name)

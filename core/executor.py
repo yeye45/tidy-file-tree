@@ -26,7 +26,7 @@ import apply_state
 import cross_volume
 from unit_index import StageRecords, UnitIndex, member_path
 import rules
-from safety import (BENIGN_SYSTEM_DESCENDANTS, SafetyError, MARKER_FIELDS, NESTED_DENY,
+from safety import (BENIGN_SYSTEM_DESCENDANTS, PathResolutionError, SafetyError, MARKER_FIELDS, NESTED_DENY,
                     PROTECTED_NAMES, SAVE_AREAS, active_game_save, assert_no_links, block_kind, compile_nested_protection, encode_tsv,
                     env_dependency_reason, is_reparse, is_skeleton_path, is_system_attr,
                     is_system_protected_file, is_system_root, key, load_markers,
@@ -789,6 +789,9 @@ def guard(path, root, protection, descendants=False, allow_root=False, allow_con
                 if is_reparse(child):
                     raise SafetyError('目录包含链接或重解析项')
                 child_is_dir = child.is_dir()
+                if os.name == 'nt' and not child_is_dir:
+                    # A whole-directory move also moves files omitted by a read-only scan.
+                    normal(child)
                 if child_is_dir and is_skeleton_path(child):
                     raise SafetyError('目录包含系统盘骨架目录或用户主目录')
                 if child_is_dir and len(Path(child).relative_to(path).parts) <= 2:
@@ -839,6 +842,8 @@ def scan_entry(item, root, protection):
         return False, 'internal'
     try:
         return _inspect_scan_entry(item, root, protection)
+    except PathResolutionError:
+        return False, 'unverified'
     except (OSError, SafetyError):
         # Even the name may be hidden when Windows cannot resolve the alias.
         return False, 'protected'
@@ -846,6 +851,10 @@ def scan_entry(item, root, protection):
 
 @read_path_check()
 def _inspect_scan_entry(item, root, protection):
+    # With no markers, block_kind skips path checks. Verify before exposing
+    # even a filename, and outside the guard that returns named protected dirs.
+    if os.name == 'nt':
+        normal(item.path)
     marker = block_kind(item.path, protection.markers)
     if marker in ('SECRET', 'FOREIGN'):
         return False, marker

@@ -23,7 +23,7 @@ from executor import (ACTION_FIELDS, PLAN_REVIEW_FORMAT, TRACKED_PLANS, WORKBENC
                       check_artifact_path, completed, cross_scopes, digest, directory_identity, guard, meta,
                       plan_review_path, read_journal, receipt_path, rename_target, write_artifact)
 import rules
-from safety import (SafetyError, USER_SHELL_FOLDERS, assert_no_links, block_kind,
+from safety import (PathResolutionError, SafetyError, USER_SHELL_FOLDERS, assert_no_links, block_kind,
                     encode_tsv, env_dependency_reason, is_reparse, is_system_attr, is_system_root,
                     is_user_profile_root, key, nested_policy_verdict, nested_verdict, normal, organize_dir,
                     read_path_check, read_tsv, toolchain_marker_reason, within)
@@ -275,12 +275,13 @@ def collect_snapshot(root, probe_override=None):
     # ── Discover top-level directories (and expand current user's shell folders on system root) ──
     expected = {}
     protected_skipped = 0
+    unverified_paths = 0
     node_scan_truncated = False
     scan_error = False
     is_sys = is_system_root(root_path)
 
     def _register_dir(dir_path):
-        nonlocal protected_skipped, scan_error
+        nonlocal protected_skipped, scan_error, unverified_paths
         try:
             if is_reparse(dir_path):
                 protected_skipped += 1
@@ -303,6 +304,10 @@ def collect_snapshot(root, probe_override=None):
                 return
             norm = normal(dir_path)
             mk = block_kind(norm, markers)
+        except PathResolutionError:
+            unverified_paths += 1
+            protected_skipped += 1
+            return
         except OSError:
             scan_error = True
             return
@@ -324,7 +329,11 @@ def collect_snapshot(root, probe_override=None):
     def _discover_entry(entry):
         nonlocal protected_skipped, scan_error
         lname = entry.name.casefold()
-        if lname in SKIP_NAMES or block_kind(entry.path, hidden_markers):
+        if lname in SKIP_NAMES:
+            return
+        if os.name == 'nt':
+            normal(entry.path)
+        if block_kind(entry.path, hidden_markers):
             return
         if is_reparse(entry.path):
             protected_skipped += 1
@@ -386,7 +395,11 @@ def collect_snapshot(root, probe_override=None):
                     node_scan_truncated = True
                     break
                 try:
-                    _discover_entry(entry)
+                    with read_path_check():
+                        _discover_entry(entry)
+                except PathResolutionError:
+                    unverified_paths += 1
+                    protected_skipped += 1
                 except SafetyError:
                     # A path we cannot canonicalize may be secret. Omit its name.
                     protected_skipped += 1
@@ -982,6 +995,9 @@ def collect_snapshot(root, probe_override=None):
         next_step = {'id': 'review_plan', 'actor': 'user', 'count': dec_counts['needCheck']}
     elif s4_has_work:
         next_step = {'id': 'prepare_review', 'actor': 'auto', 'count': dec_counts['total']}
+    elif unverified_paths and not s1_expected:
+        next_step = {'id': 'retry_paths', 'actor': 'user', 'count': unverified_paths,
+                     'title': '部分路径暂时无法核实', 'reason': '请检查访问权限或占用情况后重试，不能据此判断目录为空。'}
     elif s0_done and not s1_expected and not node_scan_truncated:
         next_step = {'id': 'no_changes', 'actor': 'none', 'count': 0,
                      'title': '没有待处理变更', 'reason': '没有拟议操作，也没有执行记录。'}
@@ -1019,6 +1035,7 @@ def collect_snapshot(root, probe_override=None):
         'markerError': marker_error,
         'probeErrors': probe_errors,
         'protectedSkipped': protected_skipped,
+        'unverifiedPaths': unverified_paths,
         'secretCount': secret_count,
         'quarantine': quarantine,
         'rounds': rounds,

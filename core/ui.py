@@ -551,6 +551,8 @@ def measure_groups(board, protection, *, seconds=4.0, per_group=5000):
                     continue
                 seen.add(path)
                 try:
+                    with read_path_check():
+                        guard(path, root, protection, allow_container=True)
                     info = reviewed_identity(path)
                     if stat.S_ISDIR(info['mode']):
                         folders.append(path)
@@ -577,7 +579,10 @@ def measure_groups(board, protection, *, seconds=4.0, per_group=5000):
                         elif is_dir:
                             folders.append(entry.path)
                         else:
-                            total += entry.stat(follow_symlinks=False).st_size
+                            try:
+                                total += entry.stat(follow_symlinks=False).st_size
+                            except OSError:
+                                partial = True
                 except (OSError, ValueError):
                     partial = True
             group['sizeBytes'] = total if total or not partial else None

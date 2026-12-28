@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 from executor import Journal, guard, scan_entry
-from safety import (SafetyError, assert_no_links, block_kind, is_reparse,
+from safety import (PathResolutionError, SafetyError, assert_no_links, block_kind, is_reparse,
                     is_system_attr, key,
                     normal, read_path_check, within)
 from scan_drafts import INTACT_KINDS, inventory, proposals
@@ -74,9 +74,9 @@ def _list_child_dirs(path, root, protection, *, scan_limit=None):
                 break
             if item.name.casefold() == '_organize':
                 continue
-            if not item.is_dir(follow_symlinks=False):
-                continue
             try:
+                if not item.is_dir(follow_symlinks=False):
+                    continue
                 marker = _direct_child_marker(item.name, item.path, child_markers, leaf_map)
             except (OSError, SafetyError):
                 continue
@@ -248,10 +248,14 @@ def observations(root, protection, depth):
                 break
             if marker is None and limited:
                 try:
-                    if is_reparse(child) or is_system_attr(child):
-                        raise SafetyError('protected')
                     with read_path_check():
+                        normal(child)
+                        if is_reparse(child) or is_system_attr(child):
+                            raise SafetyError('protected')
                         guard(child, root, protection, allow_container=True)
+                except PathResolutionError:
+                    incomplete.add(node)
+                    continue
                 except SafetyError:
                     marker = 'protected'
                     incomplete.add(node)
@@ -312,14 +316,13 @@ def expand_node(root, protection, rel_path, *, child_limit=EXPAND_LIMIT,
         start = bisect_right(keys, (cursor.casefold(), cursor))
     else:
         start = min(start_offset, len(all_children))
-    page = all_children[start:start + page_limit]
-    end = start + len(page)
-    remaining = max(0, len(all_children) - end)
-    has_more = remaining > 0
-    next_cursor = page[-1][0].name if (has_more and page) else None
-    next_offset = end if has_more else None
+    # Verify only the page being returned, not every directory on every page.
+    # Refill skipped slots and never put a failed name in the resume cursor.
     items = []
-    for child, marker in page:
+    end = start
+    while end < len(all_children) and len(items) < page_limit:
+        child, marker = all_children[end]
+        end += 1
         if marker:
             items.append({
                 'name': child.name, 'status': 'skipped', 'reason': marker,
@@ -327,9 +330,10 @@ def expand_node(root, protection, rel_path, *, child_limit=EXPAND_LIMIT,
             })
             continue
         try:
-            if is_reparse(child) or is_system_attr(child):
-                raise SafetyError('protected')
             with read_path_check():
+                normal(child)
+                if is_reparse(child) or is_system_attr(child):
+                    raise SafetyError('protected')
                 guard(child, root, protection, allow_container=True)
             c_entries, c_children, c_excluded, c_limited = inspect_level(child, root, protection)
             res = classify(c_entries, c_excluded, c_limited)
@@ -343,6 +347,8 @@ def expand_node(root, protection, rel_path, *, child_limit=EXPAND_LIMIT,
                 'name': child.name, **res,
                 'hasMore': c_has_more, 'unloaded': c_unloaded,
             })
+        except PathResolutionError:
+            continue
         except SafetyError:
             items.append({
                 'name': child.name, 'status': 'skipped', 'reason': 'protected',
@@ -353,6 +359,8 @@ def expand_node(root, protection, rel_path, *, child_limit=EXPAND_LIMIT,
                 'name': child.name, 'status': 'unreadable',
                 'hasMore': False, 'unloaded': 0,
             })
+    remaining = len(all_children) - end
+    has_more = remaining > 0
     return {
         'children': items,
         'limited': bool(has_more or scan_limited),
@@ -361,8 +369,8 @@ def expand_node(root, protection, rel_path, *, child_limit=EXPAND_LIMIT,
         'totalKnown': len(all_children),
         'offset': start,
         'limit': page_limit,
-        'nextOffset': next_offset,
-        'nextCursor': next_cursor,
+        'nextOffset': end if has_more else None,
+        'nextCursor': items[-1]['name'] if has_more and items else None,
         'scanLimited': scan_limited,
     }
 
