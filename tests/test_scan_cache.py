@@ -53,6 +53,45 @@ class ScanCacheTests(unittest.TestCase):
                 self.assertEqual(self.listing(scans), ["excluded.txt", "visible.txt"])
                 self.assertEqual(read.call_count, 2)
 
+    def test_shape_stops_checks_at_sorted_permitted_file_budget(self):
+        for name in ('z.txt', 'a.txt', 'b.txt', 'c.txt'):
+            (self.folder / name).touch()
+        checked = []
+        candidates = []
+
+        def include(path):
+            checked.append(Path(path).name)
+            return checked[-1] != 'a.txt'
+
+        shape = decisions.content_shape(self.folder, max_files=2, candidates=candidates, count_file=include)
+        self.assertTrue(shape['truncated'])
+        self.assertEqual([name for name, _ in candidates], ['b.txt', 'c.txt'])
+        self.assertEqual(checked, ['a.txt', 'b.txt', 'c.txt'])
+        with patch.object(decisions, 'SAMPLE_ENTRY_LIMIT', 2):
+            shape = decisions.content_shape(self.folder)
+        self.assertEqual(shape['total'], 2)
+        self.assertTrue(shape['truncated'])
+
+    def test_sample_shares_file_limit_across_directories_and_prunes_excess_folders(self):
+        for name in ('c', 'b', 'a'):
+            folder = self.folder / name
+            folder.mkdir()
+            (folder / 'nested.txt').touch()
+        checked = []
+        candidates = []
+
+        def permit_folder(path):
+            checked.append(Path(path).name)
+            return True
+
+        with patch.object(decisions, 'SAMPLE_DIR_LIMIT', 2):
+            shape = decisions.content_shape(self.folder, permit=permit_folder,
+                                            count_file=lambda p: True, candidates=candidates, max_files=3)
+        self.assertEqual(checked, ['a'])
+        self.assertEqual(shape['total'], 3)
+        self.assertTrue(shape['truncated'])
+        self.assertEqual(Path(candidates[-1][1]), self.folder / 'a' / 'nested.txt')
+
     def test_early_exit_stays_bounded_and_does_not_hide_remaining_entries(self):
         for i in range(50):
             (self.folder / str(i)).touch()

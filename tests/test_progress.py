@@ -254,6 +254,15 @@ class ProgressDashboardTests(unittest.TestCase):
                 with urlopen(url, timeout=3) as res:
                     html = res.read().decode('utf-8')
                     self.assertIn('整理实时进度', html)
+                def live_config(page):
+                    tag = 'id="progress-config" type="application/json">'
+                    return json.loads(page.split(tag)[1].split('</script>')[0])
+
+                config = live_config(html)
+                with urlopen(url + '?lang=en', timeout=3) as res:
+                    english = live_config(res.read().decode('utf-8'))
+                self.assertEqual(english['startedAtMs'], config['startedAtMs'])
+                self.assertEqual(english['lang'], 'en')
                 with urlopen(url + 'snapshot', timeout=3) as res:
                     data = json.loads(res.read().decode('utf-8'))
                     self.assertEqual(data['stages']['s1']['total'], 1)

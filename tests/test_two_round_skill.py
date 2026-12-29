@@ -1,5 +1,6 @@
 """Exercise the host hand-off using temporary files and synthetic agent responses."""
 import json
+from itertools import count
 import os
 from pathlib import Path
 import subprocess
@@ -173,6 +174,28 @@ class TwoRoundSkill(unittest.TestCase):
             self.assertEqual(board['spaceGoal'], enabled)
             self.assertEqual(bool(board.get('sizeReport')), enabled)
             self.assertFalse(executor.Journal(self.root).protection().allow_cache_cleanup)
+
+    def test_slow_static_sample_accepts_round_two_answer_and_space_advice(self):
+        folder = self.node('Project')
+        for i in range(20):
+            (folder / f'draft-{i:02}.txt').write_bytes(b'text')
+        q, = json.loads(self.cli('--round-two'))['questions']
+        self.assertTrue(q['sampleFiles'])
+        advice = dict(kind='project', note='Check build settings')
+        self.save(self.answers, [self.reply(q, spaceAdvice=advice)])
+        # Simulate slow metadata reads without making the test depend on disk speed.
+        with patch('time.monotonic', count(0, 0.2).__next__):
+            data = self.evaluate()
+        self.assertEqual(data['aiQuestions'][0]['observationId'], q['observationId'])
+        self.assertEqual(decisions.apply_answers(data['nodes'], self.answers, data['zones']), (1, 0))
+        self.save(self.state / 'decisions.json', data)
+        with patch('time.monotonic', count(0, 5).__next__):
+            board = self.board()
+        self.assertEqual(board['matchedAnswers'], 1)
+        self.assertEqual(board['nodes'][0]['groups'][0]['ai']['spaceAdvice'], advice)
+        (folder / q['sampleFiles'][0]).write_bytes(b'changed evidence')
+        self.assertNotEqual(self.evaluate()['aiQuestions'][0]['observationId'], q['observationId'])
+        self.assertEqual(self.board()['matchedAnswers'], 0)
 
     def test_space_advice_never_becomes_an_action(self):
         self.node('Project')

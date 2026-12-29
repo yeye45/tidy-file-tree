@@ -316,6 +316,7 @@ tr:hover td{background:var(--surface-2)}
 <script>
 const $ = id => document.getElementById(id);
 const cfg = JSON.parse($('progress-config').textContent);
+const sessionStart = cfg.startedAtMs ?? Date.now();
 let snap = JSON.parse($('progress-snapshot').textContent);
 let lang = cfg.lang === 'en' ? 'en' : 'zh-CN';
 const themeKey = 'tidy-file-tree-theme';
@@ -530,7 +531,7 @@ function renderNextStep(step) {
     ? `<a href="history?lang=${lang}">${lang==='en'?'Review history':'查看执行记录'}</a>` : '';
   const nextLink = historyLink || previewLink || (canOpen && step?.id==='review_plan' && actor==='user'
     ? `<a href="workbench?lang=${lang}" target="_blank" rel="noopener">${lang==='en'?'Open plan':'查看整理方案'}</a>` : '');
-  const age = snap?.latestEventAt ? Date.now() - new Date(snap.latestEventAt).getTime() : 0;
+  const age = snap?.latestEventAt ? Date.now() - Math.max(sessionStart, Date.parse(snap.latestEventAt)) : 0;
   const stale = cfg.live && !connBroken && !paused && age > 5 * 60 * 1000 && actor !== 'none';
   const opCount = snap?.stages?.s5?.done;
   const content = `<div class="summary-main">

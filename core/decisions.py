@@ -15,12 +15,10 @@ import hashlib
 import os
 import stat
 import sys
-import time
 import re
 from datetime import datetime
 from collections import Counter
 from functools import lru_cache
-from heapq import nsmallest
 from itertools import islice
 from pathlib import Path
 from types import SimpleNamespace
@@ -327,8 +325,8 @@ def count_files(path, limit=20000, permit=None, *, scans=None):
 
 
 def collect_zones(root, max_depth=3, min_files=1, permit=None,
-                  count_limit=20000, max_zones=300, time_budget=4.0, *, nested_rules=(), scans=None, search=None):
-    """收集候选去向，最多 3 层（数量与时间双有界，绝不卡死）。
+                  count_limit=20000, max_zones=300, time_budget=None, *, nested_rules=(), scans=None, search=None):
+    """收集候选去向，默认最多 3 层、300 个。参与复核的目录集合不能按耗时截断。
 
     root 可以是单个路径，也可以是多个根（多盘）：
       collect_zones("G:\\")
@@ -485,7 +483,6 @@ DOC_EXT = {".doc", ".docx", ".pdf", ".txt", ".md", ".xls", ".xlsx",
 
 SAMPLE_DIR_LIMIT = 128
 SAMPLE_ENTRY_LIMIT = 10000
-SAMPLE_TIME_LIMIT = 0.75
 
 
 def shape_file_filter(protection, permit):
@@ -512,51 +509,59 @@ def shape_file_filter(protection, permit):
     return include
 
 
-def sample_walk(path, permit=None, *, state=None, scans=None, count_file=None):
-    """Yield a bounded, permission-pruned walk; report when traversal was cut short."""
+def sample_walk(path, permit=None, *, state=None, scans=None, count_file=None, max_files=None):
+    """Bound by counts only. Disk latency must not change observation witnesses."""
     state = state if state is not None else {}
     state["truncated"] = False
-    deadline = time.monotonic() + SAMPLE_TIME_LIMIT
     count_file = count_file or permit
     pending = [path]
     visited_dirs = visited_entries = 0
     while pending:
-        if visited_dirs >= SAMPLE_DIR_LIMIT or visited_entries >= SAMPLE_ENTRY_LIMIT \
-                or time.monotonic() >= deadline:
+        if visited_dirs >= SAMPLE_DIR_LIMIT or visited_entries >= SAMPLE_ENTRY_LIMIT:
             state["truncated"] = True
             return
         folder = pending.pop()
         visited_dirs += 1
         files, dirs = [], []
-        try:
-            with (scans.open(folder) if scans else os.scandir(folder)) as entries:
-                for entry in entries:
-                    if visited_entries >= SAMPLE_ENTRY_LIMIT or time.monotonic() >= deadline:
-                        state["truncated"] = True
-                        break
-                    visited_entries += 1
-                    candidate = entry.path
-                    if os.name == 'nt':
-                        try:
-                            normal(candidate)
-                        except (OSError, SafetyError):
-                            # Unverifiable contents cannot establish that a folder is empty.
-                            state["truncated"] = True
-                            continue
-                    if entry.is_dir(follow_symlinks=False):
-                        if ((permit is None or permit(candidate)) and not is_reparse(candidate)):
-                            dirs.append(entry.name)
-                    elif entry.is_file(follow_symlinks=False):
-                        if count_file is None or count_file(candidate):
-                            files.append(entry.name)
-        except OSError:
-            raise
-        dirs.sort()
-        files.sort()
-        yield folder, files
-        if visited_dirs + len(dirs) > SAMPLE_DIR_LIMIT:
+        # Sort only the bounded listing. Once the sample is full, later names
+        # cannot displace a selected file or justify another Win32 path check.
+        remaining = SAMPLE_ENTRY_LIMIT - visited_entries
+        with (scans.open(folder) if scans else os.scandir(folder)) as entries:
+            rows = list(islice(entries, remaining + 1))
+        if len(rows) > remaining:
+            rows.pop()
             state["truncated"] = True
-            dirs = dirs[:max(0, SAMPLE_DIR_LIMIT - visited_dirs)]
+        visited_entries += len(rows)
+        rows.sort(key=lambda entry: entry.name)
+        for entry in rows:
+            if max_files is not None and len(files) >= max_files:
+                break
+            is_dir = entry.is_dir(follow_symlinks=False)
+            if is_dir and visited_dirs + len(dirs) >= SAMPLE_DIR_LIMIT:
+                state["truncated"] = True
+                continue
+            candidate = entry.path
+            if os.name == 'nt':
+                try:
+                    normal(candidate)
+                except (OSError, SafetyError):
+                    # Unverifiable contents cannot establish that a folder is empty.
+                    state["truncated"] = True
+                    continue
+            if is_dir:
+                if (permit is None or permit(candidate)) and not is_reparse(candidate):
+                    dirs.append(entry.name)
+            elif entry.is_file(follow_symlinks=False):
+                if count_file is None or count_file(candidate):
+                    files.append(entry.name)
+        full = max_files is not None and len(files) >= max_files
+        if full:
+            state["truncated"] = True
+        yield folder, files
+        if full:
+            return
+        if max_files is not None:
+            max_files -= len(files)
         pending.extend(os.path.join(folder, name) for name in reversed(dirs))
 
 
@@ -567,21 +572,13 @@ def content_shape(path, max_files=2000, *, permit=None, candidates=None, scans=N
     "安装包集合"和"成品媒体"这种关键差别。
     """
     ext_count = Counter()
-    total = 0
     walk_state = {}
     try:
-        for folder, names in sample_walk(path, permit, state=walk_state, scans=scans, count_file=count_file):
+        for folder, names in sample_walk(path, permit, state=walk_state, scans=scans,
+                                         count_file=count_file, max_files=max_files):
             if candidates is not None:
                 candidates.extend((name, os.path.join(folder, name)) for name in names)
-            for f in nsmallest(max_files - total, names):
-                e = os.path.splitext(f)[1].lower()
-                ext_count[e] += 1
-                total += 1
-                if total >= max_files:
-                    break
-            if total >= max_files:
-                walk_state["truncated"] = True
-                break
+            ext_count.update(os.path.splitext(f)[1].lower() for f in names)
     except OSError:
         return None
 
@@ -1254,9 +1251,8 @@ def recommend(node, group, zones, rule_state, permit, *, scans=None, count_file=
     subset = members[:name_summary.MAX_PATHS]
     budget = 2000 // max(1, len(subset))
     first_dir = None
-    deadline = time.monotonic() + SAMPLE_TIME_LIMIT
     for member in subset:
-        if time.monotonic() >= deadline or not permit(member):
+        if not permit(member):
             limited = True
             continue
         if os.path.isdir(member):
@@ -1269,7 +1265,6 @@ def recommend(node, group, zones, rule_state, permit, *, scans=None, count_file=
                 continue
             limited |= bool(shape.get("truncated"))
             kinds.add(shape["kind"])
-            files = files[:budget]
             candidates.extend(files)
             counts.update(os.path.splitext(name)[1].lower() for name, _ in files)
         elif os.path.isfile(member):

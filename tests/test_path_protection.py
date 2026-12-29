@@ -109,6 +109,35 @@ class TestPathProtection(unittest.TestCase):
         self.assertNotIn(private.name, result.stdout + result.stderr)
         self.assertEqual([row['complete'] for row in json.loads(result.stdout)], [False, False])
 
+    def test_scan_cache_uses_ancestor_permission_only_for_known_cache_roots(self):
+        local = self.root / 'profile' / 'AppData' / 'Local'
+        cache = local / 'Temp'
+        cache.mkdir(parents=True)
+        private = cache / 'private.txt'
+        private.write_bytes(b'hidden')
+        (cache / 'visible.txt').write_bytes(b'visible')
+        self.markers((private, 'SECRET'))
+        self.assertFalse(signals.analyze(cache, totals=True)['complete'])
+        (self.state / 'policy.json').write_text('{"allow_cache_cleanup":true}', encoding='utf-8')
+        cli = Path(__file__).resolve().parents[1] / 'tidy_file_tree.py'
+        result = subprocess.run([sys.executable, '-B', str(cli), 'scan', str(cache), '--json', '--size'],
+                                capture_output=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report, = json.loads(result.stdout)
+        self.assertTrue(report['complete'])
+        self.assertTrue(report['size-partial'])
+        self.assertEqual(report['file-count-total'], 1)
+        self.assertNotIn(private.name, result.stdout)
+        self.assertFalse((cache / '_organize').exists())
+        with self.assertRaises(SafetyError):
+            Journal(cache, allow_system_drive=True)
+        for blocked in (local, local / 'UnknownApp' / 'Cache', cache / 'Credentials',
+                        cache / '.git', cache / '_organize'):
+            blocked.mkdir(parents=True, exist_ok=True)
+            self.assertFalse(signals.analyze(blocked, totals=True)['complete'])
+        self.markers((cache, 'NO_TOUCH'))
+        self.assertFalse(signals.analyze(cache, totals=True)['complete'])
+
     def test_invalid_pattern_fails_closed(self):
         for pattern in ('Games/../common/*/Screenshots',
                         'Games/**/Screenshots',

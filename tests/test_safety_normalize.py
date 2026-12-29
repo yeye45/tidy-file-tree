@@ -150,6 +150,26 @@ class WindowsNormalizeTests(unittest.TestCase):
         self.assertEqual(progress.collect_snapshot(self.root)['unverifiedPaths'], 0)
         self.assertIn(self.source.name, [entry['name'] for entry in signals.scan(self.root)])
 
+    def test_authorized_cache_counts_locked_files_without_losing_readable_size(self):
+        state = self.root / '_organize'
+        state.mkdir()
+        (state / 'policy.json').write_text('{"allow_cache_cleanup":true}', encoding='utf-8')
+        cache = self.root / 'AppData' / 'Local' / 'Temp'
+        cache.mkdir(parents=True)
+        locked = [cache / 'locked-a.tmp', cache / 'locked-b.tmp']
+        for path in locked:
+            path.touch()
+        with (cache / 'readable.tmp').open('wb') as f:
+            f.truncate(2**24)
+        with unavailable(*locked):
+            report = signals.analyze(cache, totals=True)
+        self.assertTrue(report['complete'])
+        self.assertTrue(report['size-partial'])
+        self.assertEqual(report['unverified-paths'], 2)
+        self.assertEqual(report['file-count-total'], 1)
+        self.assertEqual(report['size-gb'], 0.02)
+        self.assertNotIn('locked-', json.dumps(report))
+
     def test_unverified_file_is_not_empty_or_implicitly_movable_with_parent(self):
         child = self.folder / 'locked.txt'
         child.write_bytes(b'data')

@@ -85,6 +85,27 @@ class DecisionPipeline(unittest.TestCase):
             self.assertNotEqual(first["aiQuestions"][0]["observationId"],
                                 changed["aiQuestions"][0]["observationId"])
 
+    def test_slow_first_member_does_not_drop_later_group_members(self):
+        members = ['alpha', 'beta']
+        for name in members:
+            (self.node / name).mkdir()
+            (self.node / name / 'notes.txt').touch()
+        self.record([dict(name='collection', units=members)], members)
+        first = self.decide()
+        original = D.content_shape
+        clock = 0
+
+        def slow_shape(*args, **kwargs):
+            nonlocal clock
+            result = original(*args, **kwargs)
+            clock += 2
+            return result
+
+        with patch('time.monotonic', lambda: clock), patch.object(D, 'content_shape', slow_shape):
+            second = self.decide()
+        self.assertEqual(first['nodes'][0]['groups'][0]['shape']['total'], 2)
+        self.assertEqual(first['aiQuestions'], second['aiQuestions'])
+
     def test_only_related_catalog_changes_expire_rule_backed_answer(self):
         for name in ("影视", "学习资料"):
             (self.root / name).mkdir()

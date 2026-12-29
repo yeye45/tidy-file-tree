@@ -11,9 +11,8 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 from executor import Journal, guard, scan_entry
-from safety import (PathResolutionError, SafetyError, assert_no_links, block_kind, is_reparse,
-                    is_system_attr, key,
-                    normal, read_path_check, within)
+from safety import (PROTECTED_NAMES, PathResolutionError, SafetyError, assert_no_links, block_kind,
+                    is_reparse, is_system_attr, key, nested_verdict, normal, read_path_check, within)
 from scan_drafts import INTACT_KINDS, inventory, proposals
 from signals import VID_EXT, bucket, sig_bin_plus_data, sig_sequence, sig_unity, sig_vm
 
@@ -110,12 +109,22 @@ def _has_child_dir(path, root, protection, *, scan_limit=None):
 
 
 def scan_protection(root):
-    journal = Journal(root, allow_system_drive=True)
-    root = journal.root
+    root = Path(normal(root))
     assert_no_links(root)
+    # AppData cannot host a Journal. Read only an explicitly enabled cache
+    # through its enclosing profile, including inherited markers and skips.
+    appdata = next((p for p in root.parents if p.name.casefold() == 'appdata'), None)
+    if appdata and any(part.casefold() in PROTECTED_NAMES for part in root.relative_to(appdata).parts):
+        raise SafetyError('扫描根目录位于受保护目录内')
+    journal = Journal(appdata.parent if appdata else root, allow_system_drive=True)
     protection = journal.protection(inherit_cache_cleanup=True, include_skips=True)
     with read_path_check():
-        guard(root, root, protection, allow_root=True, allow_container=True)
+        if appdata:
+            allowed, _ = nested_verdict(root, allow_cache_cleanup=protection.allow_cache_cleanup,
+                                        nested_rules=protection.nested_rules)
+            if not allowed or not root.is_dir() or is_system_attr(root):
+                raise SafetyError('仅可查看已启用清理的缓存目录')
+        guard(root, journal.root, protection, allow_root=appdata is None, allow_container=True)
     return root, protection
 
 

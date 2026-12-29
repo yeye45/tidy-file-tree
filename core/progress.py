@@ -1128,7 +1128,9 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
     token = secrets.token_urlsafe(24)
     page_path = '/' + token + '/'
     interval = max(0.4, interval)
-    page = render_page({'lang': lang, 'live': True, 'intervalMs': int(interval * 1000)})
+    live_config = {'lang': lang, 'live': True, 'intervalMs': int(interval * 1000),
+                   'startedAtMs': int(time.time() * 1000)}
+    page = render_page(live_config)
     scan_lock = Lock()
     preview_lock = Lock()
     draft_index = None
@@ -1276,7 +1278,7 @@ def make_server(root, lang='zh-CN', *, probe=None, interval=1.2):
                 return
             if self.path in (page_path + '?lang=en', page_path + '?lang=zh-CN'):
                 locale = self.path.split('?lang=')[-1]
-                body = render_page({'lang': locale, 'live': True, 'intervalMs': int(interval * 1000)})
+                body = render_page({**live_config, 'lang': locale})
                 self._send_security_headers('text/html', len(body))
                 self.wfile.write(body)
                 return

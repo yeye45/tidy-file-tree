@@ -33,7 +33,9 @@ class ProgressUxBrowserTests(unittest.TestCase):
             snapshot['nextStep'] = {'id': 'review_plan', 'actor': 'user', 'count': 2}
             snapshot['latestEventAt'] = (datetime.now(timezone.utc) - timedelta(minutes=6)).isoformat()
             snapshot['stages']['s5']['done'] = 2
-            html = progress.render_page({'lang': 'zh-CN', 'live': True}, snapshot).decode('utf-8')
+            started = (datetime.now(timezone.utc) - timedelta(minutes=10)).timestamp() * 1000
+            html = progress.render_page({'lang': 'zh-CN', 'live': True, 'startedAtMs': started},
+                                        snapshot).decode('utf-8')
 
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(executable_path=executable)
@@ -53,7 +55,9 @@ class ProgressUxBrowserTests(unittest.TestCase):
                 self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), 390)
 
                 snapshot['nextStep'] = {'id': 'start_analysis', 'actor': 'auto', 'count': 1}
-                html_auto = progress.render_page({'lang': 'en', 'live': True}, snapshot).decode('utf-8')
+                resumed = datetime.now(timezone.utc).timestamp() * 1000
+                html_auto = progress.render_page({'lang': 'en', 'live': True, 'startedAtMs': resumed},
+                                                 snapshot).decode('utf-8')
                 auto_page = browser.new_page(viewport={'width': 390, 'height': 844})
                 auto_page.evaluate('''() => {
                     window.EventSource = class {close() {}};
@@ -62,9 +66,16 @@ class ProgressUxBrowserTests(unittest.TestCase):
                 auto_page.set_content(html_auto)
                 self.assertIn('No action needed from you now', auto_page.locator('#nextStepBanner').inner_text())
                 self.assertNotIn('agent is running', auto_page.locator('#nextStepBanner').inner_text().lower())
+                self.assertEqual(auto_page.locator('.stale-note').count(), 0)
                 # An idle stream sends no new records when a timestamp becomes stale.
                 auto_page.evaluate('''() => {
-                    snap.latestEventAt = new Date().toISOString();
+                    const start = Date.now();
+                    Date.now = () => start + 6 * 60 * 1000;
+                    window.refreshTime();
+                }''')
+                self.assertIn('5 minutes', auto_page.locator('.stale-note').inner_text())
+                auto_page.evaluate('''() => {
+                    snap.latestEventAt = new Date(Date.now()).toISOString();
                     render();
                 }''')
                 self.assertEqual(auto_page.locator('.stale-note').count(), 0)
